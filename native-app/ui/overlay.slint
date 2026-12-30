@@ -154,7 +154,7 @@ component ToolbarIconButton inherits Rectangle {
 }
 
 export component OverlayPrototype inherits Window {
-    title: "Carambola screenshot selection";
+    title: "Carambola";
     in property <length> frame-viewport-width: 1280px;
     in property <length> frame-viewport-height: 720px;
     width: root.frame-viewport-width;
@@ -169,6 +169,7 @@ export component OverlayPrototype inherits Window {
     in property <length> selection-width: 0px;
     in property <length> selection-height: 0px;
     in property <bool> annotation-mode: false;
+    in property <bool> toolbar-resize-active: false;
     in property <bool> overlay-closing: false;
     in-out property <bool> control-held: false;
     in-out property <bool> hover-movable-annotation: false;
@@ -195,6 +196,8 @@ export component OverlayPrototype inherits Window {
     in property <bool> text-entry-visible: false;
     in property <bool> text-entry-existing: false;
     in property <bool> text-entry-awaiting-position: false;
+    out property <bool> text-entry-input-focused: text-input.has-focus;
+    out property <length> text-entry-input-viewport-height: text-input.visible-height;
     in property <string> text-entry-message: "";
     in-out property <string> text-entry-value: "";
     in property <int> text-entry-line-count: 1;
@@ -207,7 +210,8 @@ export component OverlayPrototype inherits Window {
     in-out property <bool> text-bold: false;
     in-out property <bool> text-italic: false;
     in-out property <int> text-alignment: 0;
-    out property <length> text-entry-content-height: max(36px, min(108px, 18px + root.text-entry-line-count * 18px));
+    // Fluent TextEdit reserves 12px above and below its input viewport.
+    out property <length> text-entry-content-height: max(42px, min(114px, 24px + root.text-entry-line-count * 18px));
     out property <length> text-entry-panel-height: root.text-entry-awaiting-position ? 64px : 41px + root.text-entry-content-height + (root.text-entry-message == "" ? 0px : 16px);
     in property <bool> can-undo: false;
     in property <bool> can-redo: false;
@@ -235,6 +239,7 @@ export component OverlayPrototype inherits Window {
     callback tool-selected(int);
     callback submit-text(string);
     callback cancel-text();
+    callback request-text-entry-focus();
     callback text-content-changed(string);
     callback text-style-changed(bool, bool, int);
     callback request-text-reposition();
@@ -248,6 +253,7 @@ export component OverlayPrototype inherits Window {
     callback request-capture();
 
     focus-selection => { escape-scope.focus(); }
+    request-text-entry-focus => { text-input.focus(); }
 
     changed visible => {
         if (self.visible) {
@@ -258,6 +264,13 @@ export component OverlayPrototype inherits Window {
     changed text-entry-visible => {
         if (self.text-entry-visible) { root.control-held = false; text-input.focus(); }
         else { escape-scope.focus(); }
+    }
+
+    changed text-entry-awaiting-position => {
+        if (root.text-entry-visible) {
+            if (self.text-entry-awaiting-position) { escape-scope.focus(); }
+            else { text-input.focus(); }
+        }
     }
 
     Image {
@@ -445,6 +458,8 @@ export component OverlayPrototype inherits Window {
         transform-scale-y: root.toolbar-scale * 100%;
         transform-origin: { x: 0px, y: 0px };
         visible: root.annotation-mode;
+        opacity: root.toolbar-resize-active ? 0.0 : 1.0;
+        animate opacity { duration: 140ms; easing: ease-in-out; enabled: root.fade-animation-enabled; }
         background: #0f172af2;
         border-color: #64748b;
         border-width: 1px;
@@ -888,15 +903,24 @@ export component OverlayPrototype inherits Window {
         animate background { duration: 140ms; easing: ease-in-out; enabled: root.fade-animation-enabled; }
     }
 
+    // This is the single owner of overlay shortcuts. TextEdit takes focus
+    // while entering text and keeps its own native undo/redo behavior.
     escape-scope := FocusScope {
         width: 1px;
         height: 1px;
         key-pressed(event) => {
             if (root.overlay-closing) {
                 reject
-            } else if (root.text-entry-visible) {
-                if (event.text == Key.Escape) { root.cancel-text(); accept }
-                else { reject }
+            } else if (root.text-entry-visible && event.text == Key.Escape) {
+                root.cancel-text();
+                accept
+            } else if (root.text-entry-visible && text-input.has-focus) {
+                // The focused TextEdit owns its standard Ctrl+Z/Ctrl+Y editing.
+                reject
+            } else if (root.text-entry-visible
+                && !(event.modifiers.control
+                    && (event.text == "z" || event.text == "Z" || event.text == "y" || event.text == "Y"))) {
+                reject
             } else if (event.text == Key.Control) {
                 if (!root.control-held) {
                     root.control-held = true;
@@ -905,12 +929,17 @@ export component OverlayPrototype inherits Window {
                 reject
             } else if (root.annotation-mode && root.selection-width > 0px && root.selection-height > 0px
                 && event.modifiers.control
-                && (event.text == "c" || event.text == "C" || event.text == "s" || event.text == "S")) {
+                && (
+                    ((event.text == "c" || event.text == "C") && !event.modifiers.shift)
+                    || (event.text == "s" || event.text == "S")
+                    || ((event.text == "z" || event.text == "Z" || event.text == "y" || event.text == "Y")
+                        && !event.modifiers.shift)
+                )) {
                 root.overlay-shortcut-requested(
                     event.text,
                     event.modifiers.control,
                     event.modifiers.shift,
-                    root.text-entry-visible
+                    text-input.has-focus
                 );
                 accept
             } else if (event.text == Key.Escape) {
@@ -938,19 +967,25 @@ export component SettingsPrototype inherits Window {
     title: "Carambola Settings";
     icon: @image-url("../assets/carambola.ico");
     preferred-width: 440px;
-    preferred-height: 324px;
+    preferred-height: 420px;
     min-width: 440px;
-    min-height: 324px;
+    min-height: 420px;
     background: #0b1220;
 
     in-out property <string> save-directory: "";
     in-out property <string> capture-shortcut: "Ctrl+Shift+S";
     in-out property <bool> notifications-enabled: true;
+    in-out property <bool> startup-enabled: false;
+    in property <bool> startup-supported: false;
     in-out property <bool> shortcut-recording: false;
     in-out property <string> settings-message: "";
+    in property <bool> updater-supported: false;
+    in-out property <bool> update-checking: false;
     callback choose-save-directory();
     callback shortcut-key-captured(string, bool, bool, bool, bool);
     callback notifications-toggled(bool);
+    callback startup-toggled(bool);
+    callback check-for-updates();
     callback close-settings();
 
     Rectangle {
@@ -1046,13 +1081,81 @@ export component SettingsPrototype inherits Window {
         }
     }
     Text {
-        x: 40px; y: 248px; width: parent.width - 180px; height: 32px;
+        x: 40px; y: 246px; width: 290px; height: 22px;
+        visible: root.startup-supported;
+        text: "Start Carambola when Windows starts";
+        color: #e2e8f0;
+        font-size: 12px;
+        font-weight: 600;
+        vertical-alignment: center;
+    }
+    Text {
+        x: 40px; y: 268px; width: parent.width - 170px; height: 18px;
+        visible: root.startup-supported;
+        text: "Launch automatically when you sign in";
+        color: #94a3b8;
+        font-size: 10px;
+        vertical-alignment: center;
+    }
+    Rectangle {
+        x: parent.width - 102px; y: 246px; width: 62px; height: 26px;
+        visible: root.startup-supported;
+        border-radius: 13px;
+        background: root.startup-enabled ? #0e7490 : #334155;
+        accessible-role: switch;
+        accessible-label: "Start Carambola when Windows starts";
+        accessible-checkable: true;
+        accessible-checked <=> root.startup-enabled;
+        accessible-action-default => { root.startup-toggled(!root.startup-enabled); }
+        Text {
+            text: root.startup-enabled ? "On" : "Off";
+            color: #f8fafc;
+            font-size: 11px;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+        TouchArea {
+            mouse-cursor: pointer;
+            clicked => { root.startup-toggled(!root.startup-enabled); }
+        }
+    }
+    Text {
+        x: 40px; y: 292px; width: parent.width - 180px; height: 30px;
         visible: root.settings-message != "";
         text: root.settings-message;
         color: #fbbf24;
         font-size: 10px;
         vertical-alignment: center;
         overflow: elide;
+    }
+    Text {
+        x: 40px; y: 326px; width: 250px; height: 22px;
+        visible: root.updater-supported;
+        text: "Windows app updates";
+        color: #e2e8f0;
+        font-size: 12px;
+        font-weight: 600;
+        vertical-alignment: center;
+    }
+    Rectangle {
+        x: parent.width - 142px; y: 322px; width: 102px; height: 32px;
+        visible: root.updater-supported;
+        background: root.update-checking ? #075985 : #1e293b;
+        border-color: #334155;
+        border-width: 1px;
+        border-radius: 6px;
+        Text {
+            text: root.update-checking ? "Checking…" : "Check updates";
+            color: #e2e8f0;
+            font-size: 10px;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+        TouchArea {
+            enabled: !root.update-checking;
+            mouse-cursor: pointer;
+            clicked => { root.check-for-updates(); }
+        }
     }
     Rectangle {
         x: parent.width - 124px; y: parent.height - 60px; width: 84px; height: 30px;
@@ -1080,7 +1183,6 @@ export component SettingsPrototype inherits Window {
         }
     }
 }
-
 export component AboutPrototype inherits Window {
     title: "About Carambola";
     icon: @image-url("../assets/carambola.ico");
@@ -1165,4 +1267,3 @@ export component AboutPrototype inherits Window {
         TouchArea { mouse-cursor: pointer; clicked => { root.close-about(); } }
     }
 }
-

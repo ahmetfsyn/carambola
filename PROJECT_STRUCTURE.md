@@ -7,12 +7,14 @@ marketing website.
 carambola/
 ├── .github/
 │   ├── workflows/
-│   │   ├── deploy-website.yml       # Static website deployment
 │   │   ├── release-native.yml      # Tagged native Windows x64 release
 │   │   └── windows-native-tests.yml
-│   └── pull_request_template.md     # Contribution acknowledgement
+│   └── pull_request_template.md    # Contribution acknowledgement
+├── installer/windows/
+│   ├── carambola.iss               # Inno Setup installer definition
+│   └── INSTALLATION.txt
 ├── LICENSES/
-│   └── Slint-Royalty-Free-2.0.md    # Preserved third-party license text
+│   └── Slint-Royalty-Free-2.0.md   # Preserved third-party license text
 ├── native-app/
 │   ├── assets/                 # Windows icon and compiled version resource input
 │   ├── src/core/               # Image, geometry, annotation, settings, OCR state
@@ -22,9 +24,10 @@ carambola/
 │   ├── vendor/winit-0.30.13/   # Cargo-patched Winit source
 │   ├── about.toml              # cargo-about accepted licenses and clarifications
 │   ├── about.hbs               # Third-party notices template
-│   ├── Cargo.toml              # Authoritative application version
+│   ├── Cargo.toml              # Technical version source; zero patch maps to public MAJOR.MINOR
 │   └── Cargo.lock
 ├── website/                    # Independent React/Vite marketing site
+├── scripts/                    # Local Windows installer build command
 ├── ARCHITECTURE.md
 ├── CONTRIBUTING.md
 ├── IMPLEMENTATION_PLAN.md
@@ -38,6 +41,7 @@ carambola/
 └── THIRD-PARTY-NOTICES
 ```
 
-Rust commands run from `native-app/`. Website commands run from `website/` and
-are used only by the GitHub Pages workflow. Build outputs, dependency folders,
-and release artifacts are ignored rather than committed.
+Rust commands run from `native-app/`. Website commands run from `website/`;
+the marketing site is deployed independently through Cloudflare Workers. Build
+outputs, dependency folders, and release artifacts are ignored rather than
+committed.

@@ -103,6 +103,54 @@ impl Drop for TempPreviewFile {
     }
 }
 
+/// Remove toast preview PNGs left behind by an earlier process (crash,
+/// forced exit, or a missed cleanup callback). Call once at startup before new
+/// previews are created; the single-instance guard guarantees no live instance
+/// owns files in this directory.
+pub fn sweep_stale_preview_files() -> Result<usize, String> {
+    let directory = std::env::temp_dir().join("Carambola").join("ToastPreviews");
+    sweep_stale_preview_files_in(&directory)
+}
+
+pub fn sweep_stale_preview_files_in(directory: &Path) -> Result<usize, String> {
+    let entries = match fs::read_dir(directory) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(0),
+        Err(error) => {
+            return Err(format!(
+                "Could not read the notification preview directory: {error}"
+            ))
+        }
+    };
+    let mut removed = 0usize;
+    for entry in entries {
+        let entry = match entry {
+            Ok(entry) => entry,
+            Err(error) => {
+                return Err(format!(
+                    "Could not inspect a notification preview entry: {error}"
+                ))
+            }
+        };
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        if !name.starts_with("carambola-toast-") || !name.ends_with(".png") {
+            continue;
+        }
+        match fs::remove_file(entry.path()) {
+            Ok(()) => removed += 1,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => {
+                log::warn!(
+                    "Could not remove stale notification preview {}: {error}",
+                    entry.path().display()
+                );
+            }
+        }
+    }
+    Ok(removed)
+}
+
 /// Return an absolute `file:///` URI suitable for a desktop toast image.
 pub fn local_file_uri(path: &Path) -> Result<String, String> {
     if !path.is_absolute() {
@@ -130,7 +178,10 @@ pub fn local_file_uri(path: &Path) -> Result<String, String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{encode_thumbnail_png, local_file_uri, thumbnail, TempPreviewFile};
+    use super::{
+        encode_thumbnail_png, local_file_uri, sweep_stale_preview_files_in, thumbnail,
+        TempPreviewFile,
+    };
     use crate::core::frame::CapturedFrame;
     use std::path::Path;
 
@@ -159,6 +210,24 @@ mod tests {
         assert!(path.is_file());
         drop(file);
         assert!(!path.exists());
+    }
+
+    #[test]
+    fn stale_preview_sweep_removes_only_carambola_toast_pngs() {
+        let directory = std::env::temp_dir().join(format!(
+            "carambola-preview-sweep-test-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&directory);
+        std::fs::create_dir_all(&directory).unwrap();
+        let stale = directory.join("carambola-toast-123-456-0.png");
+        let unrelated = directory.join("keep-me.png");
+        std::fs::write(&stale, b"stale").unwrap();
+        std::fs::write(&unrelated, b"keep").unwrap();
+        assert_eq!(sweep_stale_preview_files_in(&directory).unwrap(), 1);
+        assert!(!stale.exists());
+        assert!(unrelated.exists());
+        let _ = std::fs::remove_dir_all(&directory);
     }
 
     #[test]

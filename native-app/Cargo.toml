@@ -1,6 +1,6 @@
 [package]
-name = "carambola-native"
-version = "1.1.1"
+name = "carambola"
+version = "1.2.0"
 edition = "2021"
 authors = ["Ahmet Sayan"]
 license = "PolyForm-Noncommercial-1.0.0"
@@ -16,6 +16,7 @@ env_logger = "0.11"
 image = { version = "0.25.10", default-features = false, features = ["png", "ico"] }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
+semver = "1.0.28"
 slint = { version = "1.18.1", default-features = false, features = [
     "std",
     "backend-winit",
@@ -33,6 +34,9 @@ slint-build = "1.18.1"
 cc = "1"
 embed-resource = "3.0.12"
 
+[dev-dependencies]
+i-slint-backend-testing = "1.18.1"
+
 [patch.crates-io]
 winit = { path = "vendor/winit-0.30.13" }
 
@@ -44,6 +48,7 @@ windows = { version = "0.62", features = [
     "Win32_Graphics_Gdi",
     "Win32_System_LibraryLoader",
     "Win32_Security",
+    "Win32_Security_Cryptography",
     "Win32_System_Com",
     "Win32_System_Com_StructuredStorage",
     "Win32_System_Variant",
@@ -51,6 +56,8 @@ windows = { version = "0.62", features = [
     "Win32_System_Memory",
     "Win32_System_SystemInformation",
     "Win32_System_Threading",
+    "Win32_System_Registry",
+    "Win32_Networking_WinHttp",
       "Win32_System_WinRT",
     "Win32_UI_Controls_Dialogs",
     "Win32_UI_HiDpi",
@@ -74,4 +81,3 @@ arboard = "3.7.0"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 arboard = "3.7.0"
-

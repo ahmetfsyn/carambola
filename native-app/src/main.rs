@@ -28,7 +28,7 @@ use core::{
     ocr::{complete as complete_ocr, normalize_result, OcrCompletion},
     selection::{hit_test_selection, GestureKind, LogicalRect, SelectionGeometry, SelectionHit},
     session::CaptureSession,
-    settings::{self, AppSettings},
+    settings::{self, AppSettings, StartupRegistrar},
 };
 use overlay_ui::{AboutPrototype, OverlayPrototype, SettingsPrototype};
 use slint::private_unstable_api::re_exports::{PointerEventButton, PointerEventKind};
@@ -657,6 +657,31 @@ fn show_text_editor(
     overlay.set_hover_movable_annotation(false);
     overlay.set_active_drag_cursor(false);
     overlay.set_text_entry_visible(true);
+    schedule_text_entry_focus(overlay);
+}
+
+fn schedule_text_entry_focus(overlay: &OverlayPrototype) {
+    let weak_overlay = overlay.as_weak();
+    slint::Timer::single_shot(std::time::Duration::ZERO, move || {
+        let Some(overlay) = weak_overlay.upgrade() else {
+            return;
+        };
+        if !should_focus_text_entry(
+            overlay.get_text_entry_visible(),
+            overlay.get_text_entry_awaiting_position(),
+        ) {
+            return;
+        }
+
+        overlay.invoke_request_text_entry_focus();
+        if !overlay.get_text_entry_input_focused() {
+            log::warn!("Text editor is visible but did not obtain keyboard focus");
+        }
+    });
+}
+
+fn should_focus_text_entry(visible: bool, awaiting_position: bool) -> bool {
+    visible && !awaiting_position
 }
 
 fn sync_annotation_controls(overlay: &OverlayPrototype, editor: &AnnotationEditor) {
@@ -1121,6 +1146,7 @@ fn reset_to_new_selection(
         SelectionGeometry::new(None, transform)?;
     *state.active_kind.lock().expect("active gesture lock") = None;
     *state.active_drag.lock().expect("active pointer drag lock") = None;
+    overlay.set_toolbar_resize_active(false);
     *state.crop.lock().expect("selected crop lock") = None;
     *state.bounds.lock().expect("selection bounds lock") = None;
     state.clear_text_interaction();
@@ -1144,6 +1170,10 @@ fn reset_to_new_selection(
     clear_selection_preview(overlay);
     overlay.invoke_focus_selection();
     Ok(())
+}
+
+fn toolbar_hidden_for_gesture(kind: GestureKind) -> bool {
+    matches!(kind, GestureKind::Resize(_))
 }
 
 fn begin_selection_gesture(
@@ -1230,6 +1260,9 @@ fn begin_selection_gesture_with_kind(
         .expect("selection geometry lock")
         .begin(kind, x, y, transform)?;
     *state.active_kind.lock().expect("active gesture lock") = Some(kind);
+    if toolbar_hidden_for_gesture(kind) {
+        overlay.set_toolbar_resize_active(true);
+    }
     // When moving the crop, its dimensions stay unchanged so transparent vector
     // and text annotations can glide over the live captured background without
     // per-frame re-rasterization. Mosaic depends on the underlying pixels, so
@@ -1334,7 +1367,14 @@ fn cancel_selection_gesture(
         .lock()
         .expect("selection geometry lock")
         .cancel();
-    *state.active_kind.lock().expect("active gesture lock") = None;
+    let kind = state
+        .active_kind
+        .lock()
+        .expect("active gesture lock")
+        .take();
+    if kind.is_some_and(toolbar_hidden_for_gesture) {
+        overlay.set_toolbar_resize_active(false);
+    }
     if let Some(transform) = state.current_transform(width, height) {
         let committed = state
             .geometry
@@ -1385,6 +1425,9 @@ fn finish_selection_gesture(
         .lock()
         .expect("active gesture lock")
         .take();
+    if kind.is_some_and(toolbar_hidden_for_gesture) {
+        overlay.set_toolbar_resize_active(false);
+    }
     let Some(candidate) = candidate else {
         state
             .geometry
@@ -2380,6 +2423,30 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let startup_started = Instant::now();
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
     #[cfg(target_os = "windows")]
+    if let Some(result) = platform::windows_updater::run_handoff_if_requested() {
+        result.map_err(std::io::Error::other)?;
+        return Ok(());
+    }
+    #[cfg(target_os = "windows")]
+    if std::env::args_os().any(|argument| argument == "--test-notification") {
+        let frame = CapturedFrame::new(8, 8, vec![48, 128, 224, 255].repeat(64))
+            .map_err(std::io::Error::other)?;
+        platform::show_screenshot_notification("Carambola test notification", 0, &frame)
+            .map_err(std::io::Error::other)?;
+        std::thread::sleep(std::time::Duration::from_secs(2));
+        let history_count =
+            platform::notification_center_entry_count().map_err(std::io::Error::other)?;
+        if history_count == 0 {
+            return Err(std::io::Error::other(
+                "Windows accepted the test toast, but Notification Center has no Carambola entry",
+            )
+            .into());
+        }
+        std::thread::sleep(std::time::Duration::from_secs(8));
+        platform::shutdown_notification_worker();
+        return Ok(());
+    }
+    #[cfg(target_os = "windows")]
     let _single_instance =
         match platform::windows::SingleInstanceGuard::acquire().map_err(std::io::Error::other)? {
             Some(guard) => guard,
@@ -2389,6 +2456,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
         };
     platform::initialize().map_err(std::io::Error::other)?;
+    #[cfg(target_os = "windows")]
+    if let Err(error) = platform::initialize_notification_registration() {
+        log::warn!("Could not register Windows notifications at startup: {error}");
+    }
     #[cfg(target_os = "windows")]
     let _window_diagnostics = match platform::window_diagnostics::WindowDiagnostics::start() {
         Ok(diagnostics) => diagnostics,
@@ -2414,7 +2485,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         ));
         backend_result?;
     }
-    log::info!("Carambola native capture app started");
+    log::info!("Carambola capture app started");
 
     platform::trace_event("main.before_overlay_create");
     let overlay = OverlayPrototype::new().map_err(|error| {
@@ -2445,6 +2516,35 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         ));
     }
     initial_settings.capture_shortcut = initial_settings.capture_shortcut.normalize_legacy_letter();
+    #[cfg(target_os = "windows")]
+    let initial_startup_enabled = {
+        let mut registrar = platform::windows_startup::WindowsStartupRegistrar;
+        let mut startup_error = registrar
+            .set_enabled(initial_settings.launch_on_startup)
+            .err()
+            .map(|error| format!("Could not apply the Windows startup preference: {error}"));
+        let actual_enabled = match registrar.is_enabled() {
+            Ok(enabled) => enabled,
+            Err(error) => {
+                let message = format!("Could not read the Windows startup registration: {error}");
+                startup_error = Some(match startup_error {
+                    Some(previous) => format!("{previous}. {message}"),
+                    None => message,
+                });
+                false
+            }
+        };
+        if let Some(error) = startup_error {
+            log::warn!("{error}");
+            settings_load_error = Some(match settings_load_error.take() {
+                Some(previous) => format!("{previous}. {error}"),
+                None => error,
+            });
+        }
+        actual_enabled
+    };
+    #[cfg(not(target_os = "windows"))]
+    let initial_startup_enabled = false;
     let settings_path = Arc::new(loaded_settings_path);
     let application_settings = Arc::new(Mutex::new(initial_settings));
     let settings_window = SettingsPrototype::new().map_err(|error| {
@@ -2477,6 +2577,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         settings_window.set_capture_shortcut(current.capture_shortcut.display().into());
         settings_window.set_notifications_enabled(current.notifications_enabled);
     }
+    settings_window.set_startup_supported(cfg!(target_os = "windows"));
+    settings_window.set_startup_enabled(initial_startup_enabled);
+    #[cfg(target_os = "windows")]
+    settings_window.set_updater_supported(platform::windows_updater::is_installed_copy());
     if let Some(error) = settings_load_error {
         settings_window.set_settings_message(error.into());
     }
@@ -2553,6 +2657,150 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
         }
     });
+    #[cfg(target_os = "windows")]
+    {
+        let settings_for_startup = application_settings.clone();
+        let settings_path_for_startup = settings_path.clone();
+        let weak_settings_for_startup = settings_window.as_weak();
+        settings_window.on_startup_toggled(move |enabled| {
+            let result = (|| {
+                let mut current = settings_for_startup
+                    .lock()
+                    .map_err(|_| "Application settings lock is unavailable".to_string())?;
+                let mut registrar = platform::windows_startup::WindowsStartupRegistrar;
+                settings::change_startup_preference(
+                    &mut current,
+                    enabled,
+                    &mut registrar,
+                    |updated| {
+                        let path =
+                            settings_path_for_startup.as_ref().as_ref().ok_or_else(|| {
+                                "Carambola settings file path is unavailable".to_string()
+                            })?;
+                        updated.save_to(path)
+                    },
+                )
+            })();
+            if let Some(window) = weak_settings_for_startup.upgrade() {
+                match result {
+                    Ok(()) => {
+                        window.set_startup_enabled(enabled);
+                        window.set_settings_message(if enabled {
+                            "Carambola will start when you sign in.".into()
+                        } else {
+                            "Carambola will not start automatically.".into()
+                        });
+                    }
+                    Err(error) => {
+                        let actual_enabled =
+                            platform::windows_startup::is_startup_enabled().unwrap_or(false);
+                        window.set_startup_enabled(actual_enabled);
+                        window.set_settings_message(
+                            format!("Could not update the Windows startup setting: {error}").into(),
+                        );
+                    }
+                }
+            }
+        });
+    }
+    #[cfg(target_os = "windows")]
+    {
+        let weak_settings_for_update = settings_window.as_weak();
+        settings_window.on_check_for_updates(move || {
+            let Some(window) = weak_settings_for_update.upgrade() else {
+                return;
+            };
+            if window.get_update_checking() {
+                return;
+            }
+            if !platform::windows_updater::is_installed_copy() {
+                window.set_settings_message(
+                    "Updates are available for the installed copy of Carambola.".into(),
+                );
+                return;
+            }
+
+            window.set_update_checking(true);
+            window.set_settings_message("Checking for Carambola updates…".into());
+            let weak_settings_for_update_result = weak_settings_for_update.clone();
+            thread::spawn(move || {
+                let result = platform::windows_updater::check_for_updates(env!("CARGO_PKG_VERSION"));
+                if let Err(error) = &result {
+                    log::warn!("Carambola update check failed: {error}");
+                }
+                let dispatch_result = slint::invoke_from_event_loop(move || {
+                    let Some(window) = weak_settings_for_update_result.upgrade() else {
+                        return;
+                    };
+                    window.set_update_checking(false);
+                    match result {
+                        Ok(Some(offer)) => {
+                            let version = offer.version.to_string();
+                            if !platform::windows_updater::confirm_update(&version) {
+                                window.set_settings_message(
+                                    format!("Carambola {version} is available; installation was cancelled.")
+                                        .into(),
+                                );
+                                return;
+                            }
+
+                            window.set_update_checking(true);
+                            window.set_settings_message(
+                                format!("Downloading and verifying Carambola {version}…").into(),
+                            );
+                            let weak_settings_for_download = window.as_weak();
+                            thread::spawn(move || {
+                                let result = platform::windows_updater::download_and_verify(&offer)
+                                    .and_then(|installer| {
+                                        platform::windows_updater::start_handoff(&installer)
+                                    });
+                                match result {
+                                    Ok(()) => {
+                                        log::info!("Verified update is ready; closing Carambola for Setup");
+                                        if let Err(error) = slint::invoke_from_event_loop(move || {
+                                            if let Some(window) = weak_settings_for_download.upgrade() {
+                                                window.set_update_checking(false);
+                                                window.set_settings_message(
+                                                    "Update verified. Carambola is closing before Setup starts.".into(),
+                                                );
+                                            }
+                                            let _ = slint::quit_event_loop();
+                                        }) {
+                                            log::warn!("Could not finish the update handoff: {error}");
+                                        }
+                                    }
+                                    Err(error) => {
+                                        log::warn!("Carambola update download or handoff failed: {error}");
+                                        let display_error = error.clone();
+                                        if let Err(dispatch_error) = slint::invoke_from_event_loop(move || {
+                                            if let Some(window) = weak_settings_for_download.upgrade() {
+                                                window.set_update_checking(false);
+                                                window.set_settings_message(
+                                                    format!("Update failed: {display_error}").into(),
+                                                );
+                                            }
+                                        }) {
+                                            log::warn!("Could not show the update error in Settings: {dispatch_error}");
+                                        }
+                                    }
+                                }
+                            });
+                        }
+                        Ok(None) => window.set_settings_message(
+                            "Carambola is up to date; no newer compatible Windows release was found."
+                                .into(),
+                        ),
+                        Err(error) => window.set_settings_message(
+                            format!("Could not check for updates: {error}").into(),
+                        ),
+                    }
+                });
+                if let Err(error) = dispatch_result {
+                    log::warn!("Could not display the Carambola update check result: {error}");
+                }
+            });
+        });
+    }
     let settings_for_shortcut = application_settings.clone();
     let settings_path_for_shortcut = settings_path.clone();
     #[cfg(target_os = "windows")]
@@ -3807,6 +4055,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             return;
         };
         match overlay_shortcut(key.as_str(), control, shift, text_editor_active) {
+            Some(OverlayShortcut::Undo) => overlay.invoke_undo_annotation(),
+            Some(OverlayShortcut::Redo) => overlay.invoke_redo_annotation(),
             Some(OverlayShortcut::Copy) => overlay.invoke_copy_image(),
             Some(OverlayShortcut::SaveDefault) => overlay.invoke_save_default_png(),
             Some(OverlayShortcut::SaveAs) => overlay.invoke_save_png(),
@@ -3871,6 +4121,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                                         settings.capture_shortcut.display().into(),
                                     );
                                     settings_window.set_notifications_enabled(settings.notifications_enabled);
+                                }
+                                match platform::windows_startup::is_startup_enabled() {
+                                    Ok(enabled) => settings_window.set_startup_enabled(enabled),
+                                    Err(error) => {
+                                        settings_window.set_startup_enabled(false);
+                                        settings_window.set_settings_message(
+                                            format!("Could not read the Windows startup registration: {error}").into(),
+                                        );
+                                    }
                                 }
                                 settings_window.set_shortcut_recording(false);
                                 let background_ready = match platform::windows::prepare_settings_window(settings_window.window()) {
@@ -3984,6 +4243,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     platform::trace_event(&format!(
         "main.event_loop.returned result={event_loop_result:?}"
     ));
+    #[cfg(target_os = "windows")]
+    platform::shutdown_notification_worker();
     event_loop_result?;
     platform::trace_event("main.after_event_loop");
     platform::trace_event("main.before_overlay_component_drop");
@@ -3993,6 +4254,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 #[cfg(test)]
 mod toolbar_layout_tests {
     use super::*;
+    use crate::core::selection::ResizeHandle;
 
     fn viewport(width: f64, height: f64) -> LogicalViewport {
         LogicalViewport { width, height }
@@ -4005,6 +4267,15 @@ mod toolbar_layout_tests {
             width,
             height,
         }
+    }
+
+    #[test]
+    fn toolbar_hides_only_while_resizing_a_selection() {
+        assert!(!toolbar_hidden_for_gesture(GestureKind::Create));
+        assert!(!toolbar_hidden_for_gesture(GestureKind::Move));
+        assert!(toolbar_hidden_for_gesture(GestureKind::Resize(
+            ResizeHandle::BottomRight
+        )));
     }
 
     #[test]
@@ -4206,8 +4477,237 @@ mod toolbar_layout_tests {
             "Old text-labeled Confirm/Cancel buttons must be replaced with icon-only buttons"
         );
         assert!(
-            slint.contains("max(36px, min(108px"),
-            "Compact TextEdit must keep at least 36px usable height for Slint internal chrome"
+            slint.contains("max(42px, min(114px"),
+            "Compact TextEdit must keep at least 42px height for Fluent internal chrome and visible viewport"
         );
+    }
+
+    #[test]
+    fn deferred_text_focus_only_runs_for_an_active_editor() {
+        assert!(should_focus_text_entry(true, false));
+        assert!(!should_focus_text_entry(false, false));
+        assert!(!should_focus_text_entry(true, true));
+        assert!(!should_focus_text_entry(false, true));
+    }
+
+    #[test]
+    fn text_editor_provides_a_visible_viewport_and_accepts_unicode_and_multiline_input() {
+        i_slint_backend_testing::init_no_event_loop();
+        let overlay = OverlayPrototype::new().expect("create overlay test component");
+        overlay.show().expect("show overlay test component");
+        overlay
+            .window()
+            .dispatch_event(slint::platform::WindowEvent::WindowActiveChanged(true));
+        let weak_overlay = overlay.as_weak();
+        overlay.on_text_content_changed(move |text| {
+            if let Some(overlay) = weak_overlay.upgrade() {
+                overlay.set_text_entry_line_count(text_editor_visual_line_count(text.as_str()));
+            }
+        });
+
+        overlay.set_text_entry_visible(true);
+        overlay.invoke_request_text_entry_focus();
+        assert!(overlay.get_text_entry_input_focused());
+        assert!(
+            overlay.get_text_entry_input_viewport_height() > 0.0,
+            "TextEdit's inner viewport must be tall enough to receive and display input"
+        );
+
+        let type_text = |text: &str| {
+            for character in text.chars() {
+                let text: slint::SharedString = character.to_string().into();
+                overlay
+                    .window()
+                    .dispatch_event(slint::platform::WindowEvent::KeyPressed {
+                        text: text.clone(),
+                    });
+                overlay
+                    .window()
+                    .dispatch_event(slint::platform::WindowEvent::KeyReleased { text });
+            }
+        };
+        type_text("Carambola ığüşöç");
+        overlay
+            .window()
+            .dispatch_event(slint::platform::WindowEvent::KeyPressed {
+                text: slint::platform::Key::Return.into(),
+            });
+        type_text("second line");
+
+        assert_eq!(
+            overlay.get_text_entry_value().as_str(),
+            "Carambola ığüşöç\nsecond line"
+        );
+        assert!(overlay.get_text_entry_input_viewport_height() >= 36.0);
+    }
+
+    #[test]
+    fn ctrl_z_and_ctrl_y_dispatch_undo_and_redo_without_hijacking_text_editor() {
+        use std::sync::atomic::AtomicUsize;
+
+        i_slint_backend_testing::init_no_event_loop();
+        let overlay = OverlayPrototype::new().expect("create overlay test component");
+        overlay.show().expect("show overlay test component");
+        overlay
+            .window()
+            .dispatch_event(slint::platform::WindowEvent::WindowActiveChanged(true));
+
+        let undo_count = Arc::new(AtomicUsize::new(0));
+        let redo_count = Arc::new(AtomicUsize::new(0));
+        let undo_counter = Arc::clone(&undo_count);
+        let redo_counter = Arc::clone(&redo_count);
+        overlay.on_undo_annotation(move || {
+            undo_counter.fetch_add(1, Ordering::SeqCst);
+        });
+        overlay.on_redo_annotation(move || {
+            redo_counter.fetch_add(1, Ordering::SeqCst);
+        });
+        let weak_overlay = overlay.as_weak();
+        overlay.on_overlay_shortcut_requested(move |key, control, shift, text_editor_active| {
+            let Some(overlay) = weak_overlay.upgrade() else {
+                return;
+            };
+            match overlay_shortcut(key.as_str(), control, shift, text_editor_active) {
+                Some(OverlayShortcut::Undo) => overlay.invoke_undo_annotation(),
+                Some(OverlayShortcut::Redo) => overlay.invoke_redo_annotation(),
+                Some(OverlayShortcut::Copy) => overlay.invoke_copy_image(),
+                Some(OverlayShortcut::SaveDefault) => overlay.invoke_save_default_png(),
+                Some(OverlayShortcut::SaveAs) => overlay.invoke_save_png(),
+                None => {}
+            }
+        });
+
+        overlay.set_annotation_mode(true);
+        overlay.set_selection_width(300.0);
+        overlay.set_selection_height(200.0);
+        overlay.set_text_entry_visible(false);
+        overlay.invoke_focus_selection();
+
+        let send_ctrl = |key: &str| {
+            let ctrl: slint::SharedString = slint::platform::Key::Control.into();
+            let text: slint::SharedString = key.into();
+            overlay
+                .window()
+                .dispatch_event(slint::platform::WindowEvent::KeyPressed { text: ctrl.clone() });
+            overlay
+                .window()
+                .dispatch_event(slint::platform::WindowEvent::KeyPressed { text: text.clone() });
+            overlay
+                .window()
+                .dispatch_event(slint::platform::WindowEvent::KeyReleased { text });
+            overlay
+                .window()
+                .dispatch_event(slint::platform::WindowEvent::KeyReleased { text: ctrl });
+        };
+
+        send_ctrl("z");
+        assert_eq!(undo_count.load(Ordering::SeqCst), 1);
+        assert_eq!(redo_count.load(Ordering::SeqCst), 0);
+
+        send_ctrl("y");
+        assert_eq!(undo_count.load(Ordering::SeqCst), 1);
+        assert_eq!(redo_count.load(Ordering::SeqCst), 1);
+
+        // While the text editor input holds focus, Ctrl+Z / Ctrl+Y belong to TextEdit.
+        overlay.set_text_entry_visible(true);
+        overlay.invoke_request_text_entry_focus();
+        assert!(overlay.get_text_entry_input_focused());
+        send_ctrl("z");
+        send_ctrl("y");
+        assert_eq!(undo_count.load(Ordering::SeqCst), 1);
+        assert_eq!(redo_count.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn annotation_add_and_delete_record_history_and_round_trip_undo_redo() {
+        let mut editor = AnnotationEditor::default();
+        let style = editor.active_stroke_style();
+
+        editor.select_tool(AnnotationTool::Rectangle);
+        editor.begin(ImagePoint { x: 10.0, y: 10.0 });
+        editor.update(ImagePoint { x: 120.0, y: 80.0 });
+        assert!(editor.finish(style, 400, 300).unwrap());
+        assert_eq!(editor.document().len(), 1);
+        assert!(editor.can_undo());
+        assert!(!editor.can_redo());
+
+        editor.select_tool(AnnotationTool::Arrow);
+        editor.begin(ImagePoint { x: 20.0, y: 20.0 });
+        editor.update(ImagePoint { x: 200.0, y: 150.0 });
+        assert!(editor.finish(style, 400, 300).unwrap());
+        assert_eq!(editor.document().len(), 2);
+
+        assert!(editor.delete_last());
+        assert_eq!(editor.document().len(), 1);
+
+        assert!(editor.undo());
+        assert_eq!(editor.document().len(), 2);
+        assert!(editor.can_redo());
+
+        assert!(editor.undo());
+        assert_eq!(editor.document().len(), 1);
+
+        assert!(editor.undo());
+        assert!(editor.document().is_empty());
+        assert!(!editor.can_undo());
+
+        assert!(editor.redo());
+        assert!(editor.redo());
+        assert_eq!(editor.document().len(), 2);
+        assert!(editor.redo());
+        assert_eq!(editor.document().len(), 1);
+        assert!(!editor.can_redo());
+    }
+
+    #[test]
+    fn copy_and_save_notification_dispatch_respects_result_and_enabled_setting() {
+        let frame = CapturedFrame::new(4, 4, vec![255; 64]).unwrap();
+
+        let copy_msg = export_notification(&Ok::<(), &str>(()), ExportKind::Copy)
+            .expect("successful copy must produce a notification message");
+        assert_eq!(copy_msg, "Screenshot copied");
+        let copy_pending = Some(PendingScreenshotNotification {
+            message: copy_msg.to_owned(),
+            preview: frame.clone(),
+            owner_hwnd: 0,
+            enabled: true,
+        });
+        assert!(copy_pending.filter(|item| item.enabled).is_some());
+
+        let save_msg = export_notification(&Ok::<(), &str>(()), ExportKind::Save)
+            .expect("successful save must produce a notification message");
+        assert_eq!(save_msg, "Screenshot saved");
+        let save_disabled = Some(PendingScreenshotNotification {
+            message: save_msg.to_owned(),
+            preview: frame,
+            owner_hwnd: 0,
+            enabled: false,
+        });
+        assert!(save_disabled.filter(|item| item.enabled).is_none());
+
+        assert_eq!(
+            export_notification(&Err::<(), _>("clipboard busy"), ExportKind::Copy),
+            None
+        );
+        assert_eq!(
+            export_notification(&Err::<(), _>("disk full"), ExportKind::Save),
+            None
+        );
+    }
+
+    #[test]
+    fn settings_updater_availability_and_about_window_preserve_expected_behavior() {
+        i_slint_backend_testing::init_no_event_loop();
+        let settings = SettingsPrototype::new().expect("create settings test component");
+        assert!(
+            !settings.get_updater_supported(),
+            "Settings must not expose the update check button by default"
+        );
+        settings.set_updater_supported(true);
+        assert!(settings.get_updater_supported());
+
+        let about = AboutPrototype::new().expect("create about test component");
+        about.set_app_version(env!("CARGO_PKG_VERSION").into());
+        assert_eq!(about.get_app_version().as_str(), env!("CARGO_PKG_VERSION"));
     }
 }

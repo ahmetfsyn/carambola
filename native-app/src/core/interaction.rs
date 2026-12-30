@@ -36,8 +36,8 @@ pub const ANNOTATION_HIT_TOLERANCE_LOGICAL_PX: f64 = 6.0;
 
 /// Compact text editor dimensions (synchronized with `ui/overlay.slint`).
 pub const TEXT_EDITOR_WIDTH: f64 = 260.0;
-pub const TEXT_EDITOR_MIN_CONTENT_HEIGHT: f64 = 36.0;
-pub const TEXT_EDITOR_MAX_CONTENT_HEIGHT: f64 = 108.0;
+pub const TEXT_EDITOR_MIN_CONTENT_HEIGHT: f64 = 42.0;
+pub const TEXT_EDITOR_MAX_CONTENT_HEIGHT: f64 = 114.0;
 pub const TEXT_EDITOR_LINE_HEIGHT: f64 = 18.0;
 pub const TEXT_EDITOR_BASE_CHROME_HEIGHT: f64 = 41.0;
 pub const TEXT_EDITOR_MESSAGE_HEIGHT: f64 = 16.0;
@@ -308,12 +308,12 @@ pub fn text_editor_visual_line_count(text: &str) -> i32 {
     lines.clamp(1, 5) as i32
 }
 
-/// Compute the compact `TextEdit` viewport height. Keeps at least 36px (enough
-/// for Slint's internal TextEdit padding/border plus a full 13px text line and
-/// caret) and grows smoothly up to 108px for multiline input.
+/// Compute the compact `TextEdit` viewport height. Keeps at least 42px (enough
+/// for Fluent TextEdit's 24px internal vertical chrome plus a full 13px text
+/// line and caret) and grows smoothly up to 114px for multiline input.
 pub fn text_editor_content_height(line_count: i32) -> f64 {
     let lines = line_count.clamp(1, 5) as f64;
-    (18.0 + lines * TEXT_EDITOR_LINE_HEIGHT).clamp(
+    (24.0 + lines * TEXT_EDITOR_LINE_HEIGHT).clamp(
         TEXT_EDITOR_MIN_CONTENT_HEIGHT,
         TEXT_EDITOR_MAX_CONTENT_HEIGHT,
     )
