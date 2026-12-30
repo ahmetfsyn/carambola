@@ -7,6 +7,7 @@ pub mod export;
 pub mod frame;
 pub mod geometry;
 pub mod hotkey;
+pub mod interaction;
 pub mod lifecycle;
 pub mod notification_preview;
 pub mod ocr;

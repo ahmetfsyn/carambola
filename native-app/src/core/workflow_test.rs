@@ -164,3 +164,92 @@ fn mixed_display_scale_transitions_do_not_rewrite_capture_display_metadata() {
     }
     assert_eq!((frame.width(), frame.height()), (2400, 1350));
 }
+
+#[test]
+fn middle_mouse_selection_move_preserves_size_clamps_bounds_and_keeps_annotation_relative_coords() {
+    use super::{
+        annotations::{AnnotationEditor, AnnotationGeometry, AnnotationTool, ImagePoint},
+        frame::PixelRect,
+        selection::{GestureKind, SelectionGeometry},
+    };
+
+    let width = 80u32;
+    let height = 60u32;
+    let mut rgba = Vec::with_capacity((width * height * 4) as usize);
+    for y in 0..height {
+        for x in 0..width {
+            rgba.extend_from_slice(&[x as u8, y as u8, 200, 255]);
+        }
+    }
+    let display = DisplayMetadata::new(
+        "DISPLAY2".into(),
+        PhysicalBounds::new(1920, 0, 1920 + width as i32, height as i32).unwrap(),
+        120, // 125% DPI
+        false,
+    )
+    .unwrap();
+    let frame = CapturedFrame::new(width, height, rgba)
+        .unwrap()
+        .with_display_metadata(display)
+        .unwrap();
+    let viewport = FrameViewport::new(width, height, 1.25).unwrap();
+    let logical = viewport.logical_size();
+    let transform = viewport
+        .transform_for(logical.width, logical.height)
+        .unwrap();
+
+    let initial_crop_rect = PixelRect {
+        x: 10,
+        y: 10,
+        width: 30,
+        height: 20,
+    };
+    let mut geometry = SelectionGeometry::new(Some(initial_crop_rect), transform).unwrap();
+    let mut editor = AnnotationEditor::default();
+    editor.select_tool(AnnotationTool::Text);
+    editor.begin_text_annotation(ImagePoint { x: 6.0, y: 5.0 });
+    let style = editor.text_draft().unwrap().text_style;
+    editor
+        .update_text_draft("Not".into(), style, editor.active_color())
+        .unwrap();
+    assert!(editor
+        .commit_text_draft(initial_crop_rect.width, initial_crop_rect.height)
+        .unwrap());
+    let annotation_before = editor.document().annotations()[0].clone();
+
+    // Simulate middle-mouse drag moving the selection by (+16, +8) logical px -> (+20, +10) physical px.
+    geometry
+        .begin(GestureKind::Move, 20.0, 20.0, transform)
+        .unwrap();
+    let preview = geometry.update(36.0, 28.0, transform).unwrap().unwrap();
+    assert_eq!(preview.width, initial_crop_rect.width);
+    assert_eq!(preview.height, initial_crop_rect.height);
+    assert_eq!((preview.x, preview.y), (30, 20));
+    let committed = geometry.commit().unwrap();
+    assert_eq!(committed, preview);
+
+    // Dragging beyond right/bottom display edges clamps cleanly while preserving width/height.
+    geometry
+        .begin(GestureKind::Move, 20.0, 20.0, transform)
+        .unwrap();
+    let clamped = geometry.update(500.0, 500.0, transform).unwrap().unwrap();
+    assert_eq!((clamped.x, clamped.y), (width - 30, height - 20));
+    assert_eq!((clamped.width, clamped.height), (30, 20));
+    geometry.cancel();
+    assert_eq!(geometry.committed(), Some(committed));
+
+    // Cropping at the moved location updates pixels & desktop origin while keeping
+    // annotation-relative coordinates completely untouched.
+    let moved_crop = frame.crop(committed).unwrap();
+    assert_eq!((moved_crop.width(), moved_crop.height()), (30, 20));
+    assert_eq!(&moved_crop.pixels()[0..4], &[30, 20, 200, 255]);
+    assert_eq!(
+        moved_crop.desktop_origin(),
+        Some(PhysicalPoint { x: 1950, y: 20 })
+    );
+    assert_eq!(editor.document().annotations()[0], annotation_before);
+    assert!(matches!(
+        &editor.document().annotations()[0].geometry,
+        AnnotationGeometry::Text { position, .. } if *position == ImagePoint { x: 6.0, y: 5.0 }
+    ));
+}

@@ -9,7 +9,8 @@ notification area.
 
 Download the latest **Windows x64** release from
 [GitHub Releases](https://github.com/ahmetfsyn/carambola/releases/latest). Releases
-provide a standalone executable, a portable ZIP, and `SHA256SUMS.txt`.
+provide a standalone executable, a portable ZIP, `SHA256SUMS.txt`, and the
+project `LICENSE` and `THIRD-PARTY-NOTICES`.
 
 For the portable ZIP, extract it to a folder you control and run
 `carambola-native.exe`. Keep the folder in a stable location: Windows toast
@@ -115,12 +116,32 @@ reproduction steps for Windows-specific issues. Keep screenshots, OCR output,
 and diagnostic logs out of commits unless they are intentionally reviewed test
 fixtures.
 
-## Limitations and license
+See [CONTRIBUTING.md](CONTRIBUTING.md) for the contribution terms, including the
+license grant required for contributions to be redistributed under the project
+license and to preserve the maintainer's ability to offer separate commercial
+licenses.
+
+## Limitations
 
 Only Windows x64 is a supported release target. No installer, updater, code
 signature, or other platform release is provided. Display layouts, OCR language
 availability, and notification behavior depend on the Windows environment.
 Some display and tray lifecycle cases still require manual verification.
 
-There is no top-level `LICENSE` file. No particular license or reuse right is
-implied by the public repository. Dependencies retain their own licenses.
+## License
+
+Copyright (c) 2026 Ahmet Sayan.
+
+Carambola is source-available software distributed under the
+[PolyForm Noncommercial License 1.0.0](LICENSE). Personal, educational, research
+and other permitted noncommercial uses are allowed under the license. Commercial
+use requires separate written permission from the copyright holder.
+
+Carambola is not OSI-approved open-source software. Separate commercial licensing
+may be available from the copyright holder. Compiling and distributing Carambola
+does not change the license of third-party components.
+
+Third-party components and their required license texts are listed in
+[THIRD-PARTY-NOTICES](THIRD-PARTY-NOTICES). The Slint UI toolkit is used under the
+Slint Royalty-Free License 2.0; the application shows the Slint attribution in
+its About screen and the website shows the Slint attribution badge.

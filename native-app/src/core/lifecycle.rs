@@ -4,6 +4,7 @@
 pub enum TrayCommand {
     NewScreenshot,
     Settings,
+    About,
     Exit,
 }
 
@@ -11,6 +12,7 @@ pub enum TrayCommand {
 pub enum AppAction {
     StartCapture,
     OpenSettings,
+    OpenAbout,
     Quit,
 }
 
@@ -105,6 +107,7 @@ impl TrayCommand {
         match self {
             Self::NewScreenshot => AppAction::StartCapture,
             Self::Settings => AppAction::OpenSettings,
+            Self::About => AppAction::OpenAbout,
             Self::Exit => AppAction::Quit,
         }
     }
@@ -121,6 +124,7 @@ mod tests {
     fn tray_commands_map_to_the_application_actions() {
         assert_eq!(TrayCommand::NewScreenshot.action(), AppAction::StartCapture);
         assert_eq!(TrayCommand::Settings.action(), AppAction::OpenSettings);
+        assert_eq!(TrayCommand::About.action(), AppAction::OpenAbout);
         assert_eq!(TrayCommand::Exit.action(), AppAction::Quit);
     }
 

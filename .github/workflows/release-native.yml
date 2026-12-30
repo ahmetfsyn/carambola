@@ -82,6 +82,19 @@ jobs:
           if (!(Test-Path -LiteralPath $builtExe)) { throw "Release build did not produce $builtExe" }
           Copy-Item -LiteralPath $builtExe -Destination (Join-Path $releaseDir $exeName)
           Copy-Item -LiteralPath $builtExe -Destination (Join-Path $portableDir 'carambola-native.exe')
+
+          $licensePath = Join-Path $env:GITHUB_WORKSPACE 'LICENSE'
+          $noticesPath = Join-Path $env:GITHUB_WORKSPACE 'THIRD-PARTY-NOTICES'
+          foreach ($requiredPath in @($licensePath, $noticesPath)) {
+            if (!(Test-Path -LiteralPath $requiredPath)) {
+              throw "Required licensing file is missing: $requiredPath"
+            }
+          }
+          foreach ($destination in @($releaseDir, $portableDir)) {
+            Copy-Item -LiteralPath $licensePath -Destination (Join-Path $destination 'LICENSE')
+            Copy-Item -LiteralPath $noticesPath -Destination (Join-Path $destination 'THIRD-PARTY-NOTICES')
+          }
+
           @'
           Carambola Native for Windows x64
 
@@ -90,12 +103,20 @@ jobs:
           OCR uses the Windows OCR language packs installed on this PC.
           This portable build has no installer and is not Authenticode-signed.
           See the project README for usage, privacy, requirements, and limitations.
+          See LICENSE for the project license and THIRD-PARTY-NOTICES for third-party notices.
           '@ | Set-Content -Encoding utf8 -LiteralPath (Join-Path $portableDir 'README.txt')
           Compress-Archive -Path (Join-Path $portableDir '*') -DestinationPath (Join-Path $releaseDir $zipName)
 
           $exeHash = (Get-FileHash -Algorithm SHA256 -LiteralPath (Join-Path $releaseDir $exeName)).Hash.ToLowerInvariant()
           $zipHash = (Get-FileHash -Algorithm SHA256 -LiteralPath (Join-Path $releaseDir $zipName)).Hash.ToLowerInvariant()
-          @("$exeHash  $exeName", "$zipHash  $zipName") | Set-Content -Encoding ascii -LiteralPath (Join-Path $releaseDir 'SHA256SUMS.txt')
+          $licenseHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $licensePath).Hash.ToLowerInvariant()
+          $noticesHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $noticesPath).Hash.ToLowerInvariant()
+          @(
+            "$exeHash  $exeName",
+            "$zipHash  $zipName",
+            "$licenseHash  LICENSE",
+            "$noticesHash  THIRD-PARTY-NOTICES"
+          ) | Set-Content -Encoding ascii -LiteralPath (Join-Path $releaseDir 'SHA256SUMS.txt')
 
           "release_dir=$releaseDir" >> $env:GITHUB_OUTPUT
           "exe_name=$exeName" >> $env:GITHUB_OUTPUT
@@ -113,17 +134,19 @@ jobs:
           $exePath = Join-Path $env:RELEASE_DIR $env:EXE_NAME
           $zipPath = Join-Path $env:RELEASE_DIR $env:ZIP_NAME
           $checksumsPath = Join-Path $env:RELEASE_DIR 'SHA256SUMS.txt'
-          gh release create $env:RELEASE_TAG $exePath $zipPath $checksumsPath `
+          $licensePath = Join-Path $env:RELEASE_DIR 'LICENSE'
+          $noticesPath = Join-Path $env:RELEASE_DIR 'THIRD-PARTY-NOTICES'
+          gh release create $env:RELEASE_TAG $exePath $zipPath $licensePath $noticesPath $checksumsPath `
             --draft --verify-tag --title "Carambola Native $env:RELEASE_TAG (Windows x64)" `
             --notes-file $releaseNotes --target $env:GITHUB_SHA --repo $env:GITHUB_REPOSITORY
           if ($LASTEXITCODE -ne 0) { throw 'Could not create the draft release and upload every artifact.' }
 
           $checkDir = Join-Path $env:RUNNER_TEMP 'carambola-release-remote-check'
           New-Item -ItemType Directory -Path $checkDir -Force | Out-Null
-          gh release download $env:RELEASE_TAG --pattern $env:EXE_NAME --pattern $env:ZIP_NAME --pattern SHA256SUMS.txt --dir $checkDir --repo $env:GITHUB_REPOSITORY
+          gh release download $env:RELEASE_TAG --pattern $env:EXE_NAME --pattern $env:ZIP_NAME --pattern LICENSE --pattern THIRD-PARTY-NOTICES --pattern SHA256SUMS.txt --dir $checkDir --repo $env:GITHUB_REPOSITORY
           if ($LASTEXITCODE -ne 0) { throw 'Could not download release assets for integrity verification.' }
 
-          foreach ($name in @($env:EXE_NAME, $env:ZIP_NAME)) {
+          foreach ($name in @($env:EXE_NAME, $env:ZIP_NAME, 'LICENSE', 'THIRD-PARTY-NOTICES')) {
             $localHash = (Get-FileHash -Algorithm SHA256 -LiteralPath (Join-Path $env:RELEASE_DIR $name)).Hash
             $remoteHash = (Get-FileHash -Algorithm SHA256 -LiteralPath (Join-Path $checkDir $name)).Hash
             if ($localHash -ne $remoteHash) { throw "Uploaded asset $name failed SHA-256 verification." }
@@ -136,7 +159,7 @@ jobs:
           $release = gh api "repos/$env:GITHUB_REPOSITORY/releases/tags/$env:RELEASE_TAG" | ConvertFrom-Json
           if (!$release.draft) { throw 'The release must remain a draft until all uploaded assets have been verified.' }
           $names = @($release.assets | ForEach-Object name)
-          foreach ($name in @($env:EXE_NAME, $env:ZIP_NAME, 'SHA256SUMS.txt')) {
+          foreach ($name in @($env:EXE_NAME, $env:ZIP_NAME, 'LICENSE', 'THIRD-PARTY-NOTICES', 'SHA256SUMS.txt')) {
             if ($names -notcontains $name) { throw "Expected release asset is missing: $name" }
           }
 

@@ -13,10 +13,13 @@ workflow. The existing v1.1.0 release and tag are unchanged.
   and SHA-256 checksums.
 - Disabled unused Winit file-drop targets in the native app.
 - Updated native-first project documentation and website download status.
+- Added the PolyForm Noncommercial License 1.0.0, third-party notices, and
+  Slint Royalty-Free 2.0 attribution.
 
 ## Requirements and limitations
 
 - Windows 10/11 x64. OCR requires a suitable installed Windows OCR language.
 - No installer, uninstaller, automatic updater, or Authenticode signature.
 - macOS and Linux are not supported release targets.
-- The repository has no top-level project license file.
+- Carambola is source-available under the PolyForm Noncommercial License 1.0.0.
+  See `LICENSE` and `THIRD-PARTY-NOTICES` in the release archive.

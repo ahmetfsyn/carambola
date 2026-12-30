@@ -7,7 +7,9 @@ shortcuts, settings, and optional Windows notifications.
 
 The project overview, download instructions, feature guide, OCR behavior,
 privacy notes, build commands, support boundary, and license status are in the
-[repository README](../README.md).
+[repository README](../README.md). The project license is in
+[LICENSE](../LICENSE), and third-party license notices are in
+[THIRD-PARTY-NOTICES](../THIRD-PARTY-NOTICES).
 
 ## Build and validate
 
