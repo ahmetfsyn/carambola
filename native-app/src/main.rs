@@ -2419,6 +2419,19 @@ fn update_preview_if_possible(
     }
 }
 
+fn schedule_window_reveal<T: ComponentHandle + 'static>(weak: slint::Weak<T>) {
+    slint::Timer::single_shot(std::time::Duration::ZERO, move || {
+        let Some(window) = weak.upgrade() else {
+            return;
+        };
+        match platform::windows::reveal_window_if_ready(window.window()) {
+            Ok(true) => {}
+            Ok(false) => schedule_window_reveal(weak.clone()),
+            Err(error) => log::warn!("Could not reveal window: {error}"),
+        }
+    });
+}
+
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let startup_started = Instant::now();
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
@@ -4154,6 +4167,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                                         format!("Could not open Settings: {error}").into(),
                                     );
                                 } else {
+                                    settings_window.window().request_redraw();
+                                    schedule_window_reveal(settings_window.as_weak());
                                     let activation_ready = match platform::windows::activate_window(settings_window.window()) {
                                         Ok(()) => true,
                                         Err(error) => {
@@ -4196,6 +4211,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                                 if let Err(error) = about_window.show() {
                                     log::warn!("Could not open About Carambola: {error}");
                                 } else {
+                                    about_window.window().request_redraw();
+                                    schedule_window_reveal(about_window.as_weak());
                                     let activation_ready = match platform::windows::activate_window(about_window.window()) {
                                         Ok(()) => true,
                                         Err(error) => {
@@ -4798,9 +4815,12 @@ mod toolbar_layout_tests {
         let show = branch
             .find("about_window.show()")
             .expect("About window must be shown");
+        let reveal = branch
+            .find("schedule_window_reveal(about_window.as_weak())")
+            .expect("About window must defer its reveal until content is rendered");
         assert!(
-            prepare < show,
-            "About native background must be prepared before the window is shown"
+            prepare < show && show < reveal,
+            "About window must prepare before show and reveal after content is rendered"
         );
     }
 }
