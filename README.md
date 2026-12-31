@@ -121,8 +121,9 @@ formats and incomplete or prerelease releases are skipped. It downloads over
 HTTPS, verifies the installer SHA-256 against `SHA256SUMS.txt`, and asks before
 downloading. A small handoff waits for Carambola to exit before opening the
 normal per-user Setup program, which retains `%APPDATA%\Carambola`. Updates are
-manual and never install silently. Portable copies do not run the installer
-updater; replace their files using the portable release download.
+manual and never install silently. Debug builds and portable copies hide the
+update control because the updater can only replace an installed copy; replace
+portable files using the portable release download.
 
 The native app implementation is under `native-app/src`, and the Slint overlay
 is in `native-app/ui/overlay.slint`. See

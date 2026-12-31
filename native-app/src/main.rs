@@ -2580,7 +2580,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     settings_window.set_startup_supported(cfg!(target_os = "windows"));
     settings_window.set_startup_enabled(initial_startup_enabled);
     #[cfg(target_os = "windows")]
-    settings_window.set_updater_supported(platform::windows_updater::is_installed_copy());
+    {
+        let updater_supported = platform::windows_updater::is_installed_copy();
+        log::info!(
+            "Windows update checker available={updater_supported} (installed-copy detection requires unins000.exe beside the executable)"
+        );
+        settings_window.set_updater_supported(updater_supported);
+    }
     if let Some(error) = settings_load_error {
         settings_window.set_settings_message(error.into());
     }
@@ -2714,6 +2720,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 return;
             }
             if !platform::windows_updater::is_installed_copy() {
+                log::warn!(
+                    "Refusing an update check from a non-installed Carambola copy"
+                );
                 window.set_settings_message(
                     "Updates are available for the installed copy of Carambola.".into(),
                 );
@@ -4132,7 +4141,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                                     }
                                 }
                                 settings_window.set_shortcut_recording(false);
-                                let background_ready = match platform::windows::prepare_settings_window(settings_window.window()) {
+                                let background_ready = match platform::windows::prepare_window_background(settings_window.window()) {
                                     Ok(()) => true,
                                     Err(error) => {
                                         log::warn!("Settings native window was not ready before show: {error}");
@@ -4145,7 +4154,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                                         format!("Could not open Settings: {error}").into(),
                                     );
                                 } else {
-                                    let activation_ready = match platform::windows::activate_settings_window(settings_window.window()) {
+                                    let activation_ready = match platform::windows::activate_window(settings_window.window()) {
                                         Ok(()) => true,
                                         Err(error) => {
                                             log::warn!("Could not activate Settings immediately: {error}");
@@ -4157,12 +4166,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                                     slint::Timer::single_shot(std::time::Duration::ZERO, move || {
                                         if let Some(settings_window) = weak_settings.upgrade() {
                                             if !background_ready {
-                                                if let Err(error) = platform::windows::prepare_settings_window(settings_window.window()) {
+                                                if let Err(error) = platform::windows::prepare_window_background(settings_window.window()) {
                                                     log::warn!("Could not initialize the Settings background: {error}");
                                                 }
                                             }
                                             if !activation_ready {
-                                                if let Err(error) = platform::windows::activate_settings_window(settings_window.window()) {
+                                                if let Err(error) = platform::windows::activate_window(settings_window.window()) {
                                                     log::warn!("Could not bring Settings to the foreground: {error}");
                                                     settings_window.set_settings_message(error.into());
                                                 }
@@ -4176,9 +4185,41 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         AppAction::OpenAbout => {
                             platform::trace_event("tray.action.open_about");
                             if let Some(about_window) = weak_about.upgrade() {
+                                let background_ready = match platform::windows::prepare_window_background(about_window.window()) {
+                                    Ok(()) => true,
+                                    Err(error) => {
+                                        log::warn!("About native window was not ready before show: {error}");
+                                        false
+                                    }
+                                };
                                 about_window.window().set_minimized(false);
                                 if let Err(error) = about_window.show() {
                                     log::warn!("Could not open About Carambola: {error}");
+                                } else {
+                                    let activation_ready = match platform::windows::activate_window(about_window.window()) {
+                                        Ok(()) => true,
+                                        Err(error) => {
+                                            log::warn!("Could not activate About Carambola immediately: {error}");
+                                            false
+                                        }
+                                    };
+                                    if !background_ready || !activation_ready {
+                                        let weak_about = about_window.as_weak();
+                                        slint::Timer::single_shot(std::time::Duration::ZERO, move || {
+                                            if let Some(about_window) = weak_about.upgrade() {
+                                                if !background_ready {
+                                                    if let Err(error) = platform::windows::prepare_window_background(about_window.window()) {
+                                                        log::warn!("Could not initialize the About background: {error}");
+                                                    }
+                                                }
+                                                if !activation_ready {
+                                                    if let Err(error) = platform::windows::activate_window(about_window.window()) {
+                                                        log::warn!("Could not bring About Carambola to the foreground: {error}");
+                                                    }
+                                                }
+                                            }
+                                        });
+                                    }
                                 }
                             }
                         }
@@ -4703,11 +4744,63 @@ mod toolbar_layout_tests {
             !settings.get_updater_supported(),
             "Settings must not expose the update check button by default"
         );
+        assert!(
+            i_slint_backend_testing::ElementHandle::find_by_element_id(
+                &settings,
+                "SettingsPrototype::updater-button"
+            )
+            .next()
+            .is_none(),
+            "Check updates must stay invisible when the updater is unsupported"
+        );
+
+        let update_requested = std::rc::Rc::new(std::cell::Cell::new(false));
+        let update_requested_for_callback = update_requested.clone();
+        settings.on_check_for_updates(move || {
+            update_requested_for_callback.set(true);
+        });
         settings.set_updater_supported(true);
         assert!(settings.get_updater_supported());
+        let update_button = i_slint_backend_testing::ElementHandle::find_by_element_id(
+            &settings,
+            "SettingsPrototype::updater-button",
+        )
+        .next()
+        .expect("Check updates button must be visible when the updater is supported");
+        update_button.invoke_accessible_default_action();
+        assert!(
+            update_requested.get(),
+            "Check updates button must invoke the update-check callback"
+        );
 
         let about = AboutPrototype::new().expect("create about test component");
         about.set_app_version(env!("CARGO_PKG_VERSION").into());
         assert_eq!(about.get_app_version().as_str(), env!("CARGO_PKG_VERSION"));
+        about.show().expect("show about test component");
+        about.hide().expect("hide about test component");
+        about.show().expect("show about test component again");
+        about.hide().expect("hide about test component again");
+    }
+
+    #[test]
+    fn about_window_prepares_native_background_before_show() {
+        let source = include_str!("main.rs");
+        let branch = source
+            .split("AppAction::OpenAbout =>")
+            .nth(1)
+            .expect("About action branch must exist")
+            .split("AppAction::Quit =>")
+            .next()
+            .expect("About action branch must end before Quit");
+        let prepare = branch
+            .find("prepare_window_background(about_window.window())")
+            .expect("About window must prepare its native background");
+        let show = branch
+            .find("about_window.show()")
+            .expect("About window must be shown");
+        assert!(
+            prepare < show,
+            "About native background must be prepared before the window is shown"
+        );
     }
 }

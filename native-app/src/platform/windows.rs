@@ -112,29 +112,29 @@ pub fn resolve_hotkey_for_foreground_layout(
     Ok(resolved)
 }
 
-/// Resolve the Settings HWND directly from Slint so a similarly titled window
+/// Resolve the app HWND directly from Slint so a similarly titled window
 /// in another process cannot receive window operations.
-fn settings_hwnd(window: &slint::Window) -> Result<windows::Win32::Foundation::HWND, String> {
+fn app_window_hwnd(window: &slint::Window) -> Result<windows::Win32::Foundation::HWND, String> {
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
     use windows::Win32::{Foundation::HWND, UI::WindowsAndMessaging::GetWindowThreadProcessId};
 
     let handle = window.window_handle();
     let raw = handle
         .window_handle()
-        .map_err(|error| format!("Settings HWND is not ready: {error}"))?;
+        .map_err(|error| format!("Window HWND is not ready: {error}"))?;
     let RawWindowHandle::Win32(raw) = raw.as_raw() else {
-        return Err("Settings has no Windows HWND".into());
+        return Err("Window has no Windows HWND".into());
     };
     let hwnd = HWND(raw.hwnd.get() as *mut _);
     let mut pid = 0;
     unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) };
     if pid != std::process::id() {
-        return Err("Settings HWND does not belong to Carambola".into());
+        return Err("Window HWND does not belong to Carambola".into());
     }
     Ok(hwnd)
 }
 
-fn settings_icon_handles() -> Result<(isize, isize), String> {
+fn window_icon_handles() -> Result<(isize, isize), String> {
     use std::sync::OnceLock;
     use windows::Win32::UI::WindowsAndMessaging::DestroyIcon;
     static ICONS: OnceLock<Result<(isize, isize), String>> = OnceLock::new();
@@ -153,7 +153,7 @@ fn settings_icon_handles() -> Result<(isize, isize), String> {
         .clone()
 }
 
-unsafe extern "system" fn settings_background_proc(
+unsafe extern "system" fn window_background_proc(
     hwnd: windows::Win32::Foundation::HWND,
     message: u32,
     wparam: windows::Win32::Foundation::WPARAM,
@@ -188,17 +188,17 @@ unsafe extern "system" fn settings_background_proc(
         let dc = GetDC(Some(hwnd));
         let _ = paint_background(dc);
         let _ = ReleaseDC(Some(hwnd), dc);
-        let _ = SetWindowSubclass(hwnd, Some(settings_background_proc), subclass_id, 1);
+        let _ = SetWindowSubclass(hwnd, Some(window_background_proc), subclass_id, 1);
     }
     if message == WM_NCDESTROY {
-        let _ = RemoveWindowSubclass(hwnd, Some(settings_background_proc), subclass_id);
+        let _ = RemoveWindowSubclass(hwnd, Some(window_background_proc), subclass_id);
     }
     DefSubclassProc(hwnd, message, wparam, lparam)
 }
 
-/// Give the hidden Settings HWND the same dark initial client/title background
+/// Give a hidden Carambola HWND the same dark initial client/title background
 /// as its Slint component before Windows makes it visible.
-pub fn prepare_settings_window(window: &slint::Window) -> Result<(), String> {
+pub fn prepare_window_background(window: &slint::Window) -> Result<(), String> {
     use windows::Win32::{
         Foundation::COLORREF,
         Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_CAPTION_COLOR},
@@ -207,8 +207,8 @@ pub fn prepare_settings_window(window: &slint::Window) -> Result<(), String> {
             WindowsAndMessaging::{SendMessageW, ICON_BIG, ICON_SMALL, ICON_SMALL2, WM_SETICON},
         },
     };
-    let hwnd = settings_hwnd(window)?;
-    let (small_icon, big_icon) = settings_icon_handles()?;
+    let hwnd = app_window_hwnd(window)?;
+    let (small_icon, big_icon) = window_icon_handles()?;
     unsafe {
         SendMessageW(
             hwnd,
@@ -229,12 +229,13 @@ pub fn prepare_settings_window(window: &slint::Window) -> Result<(), String> {
             Some(windows::Win32::Foundation::LPARAM(big_icon)),
         );
     }
-    if !unsafe { SetWindowSubclass(hwnd, Some(settings_background_proc), 1, 0) }.as_bool() {
+    if !unsafe { SetWindowSubclass(hwnd, Some(window_background_proc), 1, 0) }.as_bool() {
         return Err(format!(
-            "Could not set the initial Settings background (Windows error {})",
+            "Could not set the initial window background (Windows error {})",
             unsafe { windows::Win32::Foundation::GetLastError().0 }
         ));
     }
+    log::info!("Prepared dark native window background before show");
     let color = COLORREF(0x0020_120B);
     if let Err(error) = unsafe {
         DwmSetWindowAttribute(
@@ -244,23 +245,23 @@ pub fn prepare_settings_window(window: &slint::Window) -> Result<(), String> {
             std::mem::size_of_val(&color) as u32,
         )
     } {
-        log::warn!("Could not set the Settings title background: {error}");
+        log::warn!("Could not set the window title background: {error}");
     }
     Ok(())
 }
 
-pub fn activate_settings_window(window: &slint::Window) -> Result<(), String> {
+pub fn activate_window(window: &slint::Window) -> Result<(), String> {
     use windows::Win32::UI::WindowsAndMessaging::{
         BringWindowToTop, IsIconic, SetForegroundWindow, ShowWindow, SW_RESTORE,
     };
-    let hwnd = settings_hwnd(window)?;
+    let hwnd = app_window_hwnd(window)?;
     if unsafe { IsIconic(hwnd) }.as_bool() {
         let _ = unsafe { ShowWindow(hwnd, SW_RESTORE) };
     }
     unsafe { BringWindowToTop(hwnd) }
-        .map_err(|error| format!("Could not raise Settings: {error}"))?;
+        .map_err(|error| format!("Could not raise window: {error}"))?;
     if !unsafe { SetForegroundWindow(hwnd) }.as_bool() {
-        return Err("Windows did not allow Settings to take foreground focus".into());
+        return Err("Windows did not allow the window to take foreground focus".into());
     }
     Ok(())
 }

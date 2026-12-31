@@ -1137,13 +1137,17 @@ export component SettingsPrototype inherits Window {
         font-weight: 600;
         vertical-alignment: center;
     }
-    Rectangle {
+    updater-button := Rectangle {
         x: parent.width - 142px; y: 322px; width: 102px; height: 32px;
         visible: root.updater-supported;
         background: root.update-checking ? #075985 : #1e293b;
         border-color: #334155;
         border-width: 1px;
         border-radius: 6px;
+        accessible-role: button;
+        accessible-label: root.update-checking ? "Checking for updates" : "Check updates";
+        accessible-enabled: !root.update-checking;
+        accessible-action-default => { root.check-for-updates(); }
         Text {
             text: root.update-checking ? "Checking…" : "Check updates";
             color: #e2e8f0;

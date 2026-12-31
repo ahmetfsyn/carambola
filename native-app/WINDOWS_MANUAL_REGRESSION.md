@@ -28,6 +28,11 @@ monitor arrangement when reporting results.
   without a white flash or visible window-shrinking transition.
 - [ ] Repeat captures and confirm the hotkey, tray, crop, annotation, and export
   paths continue to work.
+- [ ] Open About Carambola from the tray menu, close it, and reopen it several
+  times; confirm there is no white flash, the dark background is stable, and
+  AboutSlint remains interactive.
+- [ ] On an installed build, confirm Settings shows the updater control and
+  invokes the update check; debug and portable builds should hide it.
 
 ## Overlay taskbar regression
 
