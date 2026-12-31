@@ -1,6 +1,6 @@
 # Carambola — Comprehensive Project Audit & Senior-Level Code Review
 
-**Repository:** `E:\Projects\carambola`  
+**Repository:** Carambola repository  
 **Audit Date:** 2026-12-11  
 **Active Branch Audited:** `feat/annotation-ux-mouse-interactions` (`HEAD` = `cfd8a4c681686c96471d4cc5416e3153949745f8`, with uncommitted working-tree changes)  
 **Comparison Branches Inspected:** `dev` (`cfd8a4c`), `origin/dev` (`cfd8a4c`), `master` / `origin/master` (`89b7722`, tag `v1.2`)  
@@ -94,7 +94,7 @@ Findings are ordered by severity and priority. Every finding is verified against
 ### Critical Findings
 
 #### C1. Rust Undefined Behavior (Aliasing / Stacked Borrows Violation) in Win32 Tray Window Procedure
-- **Location:** [native-app/src/platform/tray.rs](file:///E:/Projects/carambola/native-app/src/platform/tray.rs#L578-L593), [L640](file:///E:/Projects/carambola/native-app/src/platform/tray.rs#L640), [L683-L696](file:///E:/Projects/carambola/native-app/src/platform/tray.rs#L683-L696), [L733](file:///E:/Projects/carambola/native-app/src/platform/tray.rs#L733), [L862-L908](file:///E:/Projects/carambola/native-app/src/platform/tray.rs#L862-L908), [L931-L1010](file:///E:/Projects/carambola/native-app/src/platform/tray.rs#L931-L1010)
+- **Location:** [native-app/src/platform/tray.rs](native-app/src/platform/tray.rs#L578-L593), [L640](native-app/src/platform/tray.rs#L640), [L683-L696](native-app/src/platform/tray.rs#L683-L696), [L733](native-app/src/platform/tray.rs#L733), [L862-L908](native-app/src/platform/tray.rs#L862-L908), [L931-L1010](native-app/src/platform/tray.rs#L931-L1010)
 - **Problem:**
   1. `run_tray_thread` allocates `let mut state = Box::new(TrayState { ... })` (`L578`), casts `&mut *state` to `*mut c_void` (`L593`) stored in `GWLP_USERDATA` (`L846`), and continues mutating `state` through the `Box` (`L640`, `L683`, `L686`, `L733`). Under Rust's aliasing rules, using `Box`'s unique pointer invalidates derived raw pointers.
   2. In `tray_window_proc`, `L908` constructs `let state = &*state_pointer;` and passes it to `show_tray_menu(window, state)` (`L933`). Inside `show_tray_menu`, `TrackPopupMenu` (`L991`) runs a **nested modal Win32 message loop** on the same thread. While that menu is open, the 500 ms `WM_TIMER` (`L877`), `WM_INPUTLANGCHANGE` (`L877`), `TRAY_UPDATE_HOTKEY_MESSAGE` (`L862`), `WM_HOTKEY` (`L883`), or `TaskbarCreated` (`L901`) re-enters `tray_window_proc` and creates **`&mut TrayState`** (`L864`, `L878`, `L884`, `L902`) while `show_tray_menu` still holds a live `&TrayState` (dereferenced again at `L1005–L1007`).
@@ -104,7 +104,7 @@ Findings are ordered by severity and priority. Every finding is verified against
 - **Severity / Priority:** **Critical / P0**
 
 #### C2. WinRT MTA Torn Down While `ToastNotification` COM Proxies Remain Alive in `static PENDING_NOTIFICATIONS`
-- **Location:** [native-app/src/platform/windows_notifications.rs](file:///E:/Projects/carambola/native-app/src/platform/windows_notifications.rs#L38-L67), [L87-L88](file:///E:/Projects/carambola/native-app/src/platform/windows_notifications.rs#L87-L88), [L127-L179](file:///E:/Projects/carambola/native-app/src/platform/windows_notifications.rs#L127-L179); invoked from one-shot `thread::spawn` in [native-app/src/main.rs](file:///E:/Projects/carambola/native-app/src/main.rs#L174)
+- **Location:** [native-app/src/platform/windows_notifications.rs](native-app/src/platform/windows_notifications.rs#L38-L67), [L87-L88](native-app/src/platform/windows_notifications.rs#L87-L88), [L127-L179](native-app/src/platform/windows_notifications.rs#L127-L179); invoked from one-shot `thread::spawn` in [native-app/src/main.rs](native-app/src/main.rs#L174)
 - **Problem:** Each notification spawns a short-lived thread that calls `RoInitialize(RO_INIT_MULTITHREADED)` (`L56`), registers `Activated`/`Dismissed`/`Failed` WinRT delegates, stores `PendingNotification { _toast, _preview }` in `static PENDING_NOTIFICATIONS`, calls `notifier.Show(&toast)`, and immediately returns—dropping `ComApartment` and calling `RoUninitialize()` (`L65`).
 - **Why It Matters / Failure Scenario:** When no other thread holds an MTA reference, `RoUninitialize()` tears down the process-wide MTA while live `ToastNotification` proxies and delegates remain in the static `Mutex<Vec<_>>`. Event callbacks can fail to fire (permanently leaking COM objects and `%TEMP%\Carambola\ToastPreviews\carambola-toast-*.png` screenshot thumbnails) or invoke `IUnknown::Release()` against an uninitialized apartment, causing an access violation. Additionally, `static OnceLock` never runs `Drop` on process exit, orphaning preview PNGs on disk.
 - **Recommended Fix:** Run notifications on a single long-lived worker thread (fed by `mpsc::channel`) that keeps `RoInitialize(RO_INIT_MULTITHREADED)` alive for the app lifetime and drains `PENDING_NOTIFICATIONS` before `RoUninitialize()` on shutdown. Sweep stale `carambola-toast-*.png` files at startup.
@@ -123,14 +123,14 @@ Findings are ordered by severity and priority. Every finding is verified against
 - **Severity / Priority:** **Critical / P0**
 
 #### C4. Slint 1.18.1 License Non-Compliance on Distributed Binaries
-- **Location:** [native-app/Cargo.toml](file:///E:/Projects/carambola/native-app/Cargo.toml#L17-L27), [README.md](file:///E:/Projects/carambola/README.md#L125-L126), [website/src/App.tsx](file:///E:/Projects/carambola/website/src/App.tsx#L32)
+- **Location:** [native-app/Cargo.toml](native-app/Cargo.toml#L17-L27), [README.md](README.md#L125-L126), [website/src/App.tsx](website/src/App.tsx#L32)
 - **Problem:** `slint 1.18.1` is licensed under `GPL-3.0-only OR LicenseRef-Slint-Royalty-free-2.0 OR LicenseRef-Slint-Software-3.0`. Carambola has no `LICENSE` file, no `license` field in `Cargo.toml`, explicitly states *"No license has been selected yet / No particular license or reuse right is implied"*, and contains zero Slint attribution in the UI (`overlay.slint`).
 - **Why It Matters / Failure Scenario:** Publishing compiled Windows binaries on GitHub Releases without complying with either GPL-3.0 (releasing Carambola under GPL-3.0-only with `LICENSE`) or Slint Royalty-Free 2.0 (displaying required Slint attribution) or holding a paid Commercial license creates direct legal/licensing exposure.
 - **Recommended Fix:** Choose and document a compliant Slint license path immediately: either add a `GPL-3.0-only` `LICENSE` + `Cargo.toml` `license = "GPL-3.0-only"`, or add the required Slint Royalty-Free 2.0 attribution badge/notice in Settings/About + docs, and enforce with `cargo-deny`.
 - **Severity / Priority:** **Critical / P0**
 
 #### C5. Three Guaranteed Failure Bugs in `.github/workflows/release-native.yml` (on `dev` & Current Branch)
-- **Location:** [.github/workflows/release-native.yml](file:///E:/Projects/carambola/.github/workflows/release-native.yml#L24), [L46-L51](file:///E:/Projects/carambola/.github/workflows/release-native.yml#L46-L51), [L116](file:///E:/Projects/carambola/.github/workflows/release-native.yml#L116), [L136](file:///E:/Projects/carambola/.github/workflows/release-native.yml#L136)
+- **Location:** [.github/workflows/release-native.yml](.github/workflows/release-native.yml#L24), [L46-L51](.github/workflows/release-native.yml#L46-L51), [L116](.github/workflows/release-native.yml#L116), [L136](.github/workflows/release-native.yml#L136)
 - **Problem:** On `dev` and the current feature branch:
   1. `L24` uses `${{ runner.temp }}` in job-level `env:`, which is invalid in GitHub Actions expressions.
   2. `L46–L51` expects `gh api .../releases/tags/$TAG` to return 404 for a new release, leaving `$LASTEXITCODE` non-zero at step end and failing the `pwsh` step.
@@ -144,21 +144,21 @@ Findings are ordered by severity and priority. Every finding is verified against
 ### High Findings
 
 #### H1. Compact Text Editor Regression: `36 px` Height Leaves Only `12 px` Usable Viewport Under Slint Fluent Chrome
-- **Location:** [native-app/ui/overlay.slint](file:///E:/Projects/carambola/native-app/ui/overlay.slint#L186), [native-app/src/core/interaction.rs](file:///E:/Projects/carambola/native-app/src/core/interaction.rs#L35-L41), [L316-L321](file:///E:/Projects/carambola/native-app/src/core/interaction.rs#L316-L321); compare with `master` commit `89b7722`
+- **Location:** [native-app/ui/overlay.slint](native-app/ui/overlay.slint#L186), [native-app/src/core/interaction.rs](native-app/src/core/interaction.rs#L35-L41), [L316-L321](native-app/src/core/interaction.rs#L316-L321); compare with `master` commit `89b7722`
 - **Problem:** `overlay.slint:186` sets `text-entry-content-height: max(36px, min(108px, 18px + root.text-entry-line-count * 18px))`. However, commit `89b7722` on `master` already proved via `i-slint-backend-testing` that **Slint's Fluent `TextEdit` reserves `24 px` of internal vertical padding/border (`12 px` top + `12 px` bottom)**, requiring `max(42px, min(132px, 24px + line_count * 18px))` to leave an `18 px` viewport for `font-size: 13px`. At `36 px` total height, `text-input.visible-height` is only `12 px` — smaller than the `13 px` font!
 - **Why It Matters / Failure Scenario:** On Windows (Fluent style), single-line text typing clips vertically or forces vertical scroll fighting inside the 1-line box. Existing tests on this branch missed this because they only asserted pure-Rust `text_editor_content_height(1) >= 36.0` and `include_str!("../ui/overlay.slint")` rather than instantiating `OverlayPrototype` with `i-slint-backend-testing`.
 - **Recommended Fix:** Raise the base chrome constant in `overlay.slint` and `interaction.rs` to `24 px` (`max(42px, min(114px, 24px + line_count * 18px))`, still giving a compact `83 px` single-line panel at `260 px` width) and port `master`'s `i-slint-backend-testing` test asserting `text-input.visible-height >= 18.0` on 1 line and `>= 36.0` on 2 lines.
 - **Severity / Priority:** **High / P0**
 
 #### H2. Missing `GdiFlush()` Before Reading `CreateDIBSection` Pixels After `TextOutW`
-- **Location:** [native-app/src/core/annotation_render.rs](file:///E:/Projects/carambola/native-app/src/core/annotation_render.rs#L670-L688)
+- **Location:** [native-app/src/core/annotation_render.rs](native-app/src/core/annotation_render.rs#L670-L688)
 - **Problem:** `windows_text::draw` loops over `TextOutW(dc, x, y, line)` (`L670`) and immediately reads raw DIB memory `dib` (`L676–L688`) without calling `GdiFlush()`.
 - **Why It Matters / Failure Scenario:** Windows GDI batches drawing operations; Microsoft's `CreateDIBSection` contract explicitly requires `GdiFlush()` before CPU reads of `ppvBits`. Without it, multi-line or rapid text draws can read partially/unrendered zeroed pixels, producing missing or truncated text in previews or exported PNGs.
 - **Recommended Fix:** Call `let _ = GdiFlush();` immediately after the `TextOutW` loop before reading `dib`.
 - **Severity / Priority:** **High / P0**
 
 #### H3. Uncached Win32 GDI DC & Font Creation on Every Mouse-Move Hover and Move-Drag Tick
-- **Location:** [native-app/src/core/annotation_render.rs](file:///E:/Projects/carambola/native-app/src/core/annotation_render.rs#L16-L23), [L421-L520](file:///E:/Projects/carambola/native-app/src/core/annotation_render.rs#L421-L520); [native-app/src/core/annotations.rs](file:///E:/Projects/carambola/native-app/src/core/annotations.rs#L174-L176), [L392](file:///E:/Projects/carambola/native-app/src/core/annotations.rs#L392), [L1289-L1352](file:///E:/Projects/carambola/native-app/src/core/annotations.rs#L1289-L1352); [native-app/src/main.rs](file:///E:/Projects/carambola/native-app/src/main.rs#L714-L715), [L742](file:///E:/Projects/carambola/native-app/src/main.rs#L742)
+- **Location:** [native-app/src/core/annotation_render.rs](native-app/src/core/annotation_render.rs#L16-L23), [L421-L520](native-app/src/core/annotation_render.rs#L421-L520); [native-app/src/core/annotations.rs](native-app/src/core/annotations.rs#L174-L176), [L392](native-app/src/core/annotations.rs#L392), [L1289-L1352](native-app/src/core/annotations.rs#L1289-L1352); [native-app/src/main.rs](native-app/src/main.rs#L714-L715), [L742](native-app/src/main.rs#L742)
 - **Problem:**
   1. On **every** canvas mouse-move hover event, `update_hover_cursor` (`main.rs:742`) unconditionally calls `hit_test_annotations_at_logical`, even when `Ctrl` is NOT held and `active_tool != Text` (when both hit results are immediately discarded).
   2. `hit_test_annotations_at_logical` runs **both** `editor.annotation_at` and `editor.text_annotation_at_with_tolerance`, each doing a 2-pass scan (`hit_test_direct` + `hit_test_grab_fallback`). Each pass calls `windows_text::measure`, which allocates and destroys a kernel GDI `HDC` (`CreateCompatibleDC`) + `HFONT` (`CreateFontW`) + UTF-16 buffers per text annotation.
@@ -168,42 +168,42 @@ Findings are ordered by severity and priority. Every finding is verified against
 - **Severity / Priority:** **High / P1**
 
 #### H4. Full-Crop-Size `CreateDIBSection` Allocation, Zero-Fill, and Full-Image Scan Per Text Annotation
-- **Location:** [native-app/src/core/annotation_render.rs](file:///E:/Projects/carambola/native-app/src/core/annotation_render.rs#L554-L688)
+- **Location:** [native-app/src/core/annotation_render.rs](native-app/src/core/annotation_render.rs#L554-L688)
 - **Problem:** `windows_text::draw` allocates a 32-bit DIB sized to the **entire** `layer.width × layer.height`, zeroes every byte (`L611`), draws a small text block, and scans all `width × height` pixels (`L676–L688`) to alpha-blend.
 - **Why It Matters / Failure Scenario:** On a 4K crop (`3840×2160` = 33.2 MB RGBA) with 5 text annotations, each frame during drag/typing allocates, zeroes, and scans **166 MB** of DIB memory (41.5M pixels) on top of `render_composite`'s 66.4 MB clone + layer buffer, causing noticeable drag stutter on 4K displays.
 - **Recommended Fix:** Measure the text bounding box first (with AA/italic margin), clip to `(0..layer.width, 0..layer.height)`, allocate a DIB only for that clipped sub-rect, draw offset by `(-clip_x, -clip_y)`, call `GdiFlush()`, and blend only the clipped sub-rect.
 - **Severity / Priority:** **High / P1**
 
 #### H5. Changing Color or Size While Text Editor Is Open Steals Keyboard Focus from `TextEdit`
-- **Location:** [native-app/src/main.rs](file:///E:/Projects/carambola/native-app/src/main.rs#L3247-L3294), [native-app/ui/overlay.slint](file:///E:/Projects/carambola/native-app/ui/overlay.slint#L551-L600)
+- **Location:** [native-app/src/main.rs](native-app/src/main.rs#L3247-L3294), [native-app/ui/overlay.slint](native-app/ui/overlay.slint#L551-L600)
 - **Problem:** Both `on_annotation_color_changed` (`main.rs:3268`) and `on_annotation_size_level_selected` (`main.rs:3293`) unconditionally call `overlay.invoke_focus_selection()`, which executes `escape-scope.focus()`. Both toolbar controls are intentionally enabled while `text-entry-visible == true` so users can style active text drafts.
 - **Why It Matters / Failure Scenario:** A user opens the text editor, types a word, changes color or font size from the toolbar, and resumes typing — keystrokes are silently dropped (or invoke `Ctrl+C`/`Ctrl+S` shortcuts) because focus was stolen from `text-input` onto `escape-scope`. Similarly, after `RepositionTextDraft` (`main.rs:1712`), `text-entry-visible` stays `true -> true`, so `changed text-entry-visible` never re-focuses `text-input`.
 - **Recommended Fix:** Add an explicit `callback focus-text-input();` in `overlay.slint` (`text-input.focus()`) and call it whenever `overlay.get_text_entry_visible() && !overlay.get_text_entry_awaiting_position()` instead of `invoke_focus_selection()`.
 - **Severity / Priority:** **High / P1**
 
 #### H6. Resizing a Selection Crop with Existing Annotations Silently Shifts or Vanishes Annotations
-- **Location:** [native-app/src/main.rs](file:///E:/Projects/carambola/native-app/src/main.rs#L1469-L1516), [native-app/src/core/annotation_render.rs](file:///E:/Projects/carambola/native-app/src/core/annotation_render.rs#L68-L70)
+- **Location:** [native-app/src/main.rs](native-app/src/main.rs#L1469-L1516), [native-app/src/core/annotation_render.rs](native-app/src/core/annotation_render.rs#L68-L70)
 - **Problem:** `finish_selection_gesture` only resets `state.editor` for `GestureKind::Create` (`L1470`). For `GestureKind::Resize(_)`, the crop's `(x, y, width, height)` changes while `editor` keeps old crop-relative coordinates untouched.
 - **Why It Matters / Failure Scenario:** Dragging the top/left resize handle shifts every existing annotation away from the desktop UI element it pointed at; shrinking the right/bottom handle causes annotations outside `(new_width, new_height)` to fail `Annotation::validate` and silently disappear while still occupying undo history.
 - **Recommended Fix:** On `GestureKind::Resize(_)`, translate all annotations by `(old_rect.x as f64 - new_rect.x as f64, old_rect.y as f64 - new_rect.y as f64)` (or clip/confirm discard if any annotation would leave the resized crop).
 - **Severity / Priority:** **High / P1**
 
 #### H7. Missing `RoInitialize(RO_INIT_MULTITHREADED)` in WinRT OCR + Unchecked `OcrEngine::MaxImageDimension()`
-- **Location:** [native-app/src/platform/windows.rs](file:///E:/Projects/carambola/native-app/src/platform/windows.rs#L582-L628); spawned from [native-app/src/main.rs](file:///E:/Projects/carambola/native-app/src/main.rs#L3608)
+- **Location:** [native-app/src/platform/windows.rs](native-app/src/platform/windows.rs#L582-L628); spawned from [native-app/src/main.rs](native-app/src/main.rs#L3608)
 - **Problem:** `recognize_text` runs on a fresh `thread::spawn` without initializing WinRT (`RoInitialize`), casts `frame.width() as i32` without `try_from`, and never checks `OcrEngine::MaxImageDimension()` (typically `2600 px` on Windows).
 - **Why It Matters / Failure Scenario:** OCR can fail with `CO_E_NOTINITIALIZED` when no MTA is active in the process, and fails with `E_INVALIDARG` on full-width crops on 4K (`3840 px`) or ultrawide (`5120 px`) monitors.
 - **Recommended Fix:** Guard `recognize_text` with an RAII `RoInitialize(RO_INIT_MULTITHREADED)` / `RoUninitialize` scope (dropping all WinRT objects before uninit), downscale crops exceeding `OcrEngine::MaxImageDimension()`, use `i32::try_from`, and call `bitmap.Close()`.
 - **Severity / Priority:** **High / P1**
 
 #### H8. Missing STA COM Init Before `SHBrowseForFolderW(BIF_NEWDIALOGSTYLE)` + `MAX_PATH` Truncation + 64 KB Stack Buffer
-- **Location:** [native-app/src/platform/windows.rs](file:///E:/Projects/carambola/native-app/src/platform/windows.rs#L361-L438), [main.rs](file:///E:/Projects/carambola/native-app/src/main.rs#L2409)
+- **Location:** [native-app/src/platform/windows.rs](native-app/src/platform/windows.rs#L361-L438), [main.rs](native-app/src/main.rs#L2409)
 - **Problem:** `main.rs:2409` disables Winit OLE init (`with_drag_and_drop(false)`), so COM STA is uninitialized on the UI thread before the first capture. Opening Settings → Choose Folder calls `SHBrowseForFolderW` with `BIF_NEWDIALOGSTYLE` (`L412`, which MSDN requires STA COM for), allocates a 64 KB stack array (`[0u16; 32_768]` at `L407`), and truncates selected paths to `MAX_PATH` (`[0u16; 260]` at `L425`).
 - **Why It Matters / Failure Scenario:** Folder picker can malfunction before the first screenshot or fail on paths > 259 chars; non-UTF-8 `OsStr` initial directories are silently dropped via `.to_str()` (`L313`, `L405`).
 - **Recommended Fix:** Migrate to Vista+ Common Item Dialogs (`IFileOpenDialog` with `FOS_PICKFOLDERS` and `IFileSaveDialog`) behind an STA `CoInitializeEx(COINIT_APARTMENTTHREADED)` RAII guard using `OsStrExt::encode_wide()`.
 - **Severity / Priority:** **High / P1**
 
 #### H9. Hotkey Self-Conflict on Re-Recording `Ctrl+Shift+S`, Caps Lock Rejection, and Unconditional `Alt+Backtick` Hijacking
-- **Location:** [native-app/src/platform/tray.rs](file:///E:/Projects/carambola/native-app/src/platform/tray.rs#L374-L448), [L683](file:///E:/Projects/carambola/native-app/src/platform/tray.rs#L683); [native-app/src/platform/windows.rs](file:///E:/Projects/carambola/native-app/src/platform/windows.rs#L46-L113); [native-app/src/core/hotkey.rs](file:///E:/Projects/carambola/native-app/src/core/hotkey.rs#L36-L137)
+- **Location:** [native-app/src/platform/tray.rs](native-app/src/platform/tray.rs#L374-L448), [L683](native-app/src/platform/tray.rs#L683); [native-app/src/platform/windows.rs](native-app/src/platform/windows.rs#L46-L113); [native-app/src/core/hotkey.rs](native-app/src/core/hotkey.rs#L36-L137)
 - **Problem:**
   1. `HotkeyConfig::DEFAULT.normalize_legacy_letter()` stores lowercase `'s'` (`115`), whereas recording `Ctrl+Shift+S` stores uppercase `'S'` (`83`). `tray.rs:383` compares `requested == self.hotkey` (`83 != 115`), registers a second hotkey ID for the same `(modifiers, vk)`, and fails with `ERROR_HOTKEY_ALREADY_REGISTERED` against itself.
   2. Recording `Ctrl+S` with Caps Lock ON produces `'S'`, causing `VkKeyScanExW` to demand Shift and reject the shortcut (`windows.rs:78–109`).
@@ -214,35 +214,35 @@ Findings are ordered by severity and priority. Every finding is verified against
 - **Severity / Priority:** **High / P1**
 
 #### H10. Cross-Thread `SendMessage` (`WM_GETTEXT`) Deadlock Between Tray Thread and UI Thread Under Diagnostics
-- **Location:** [native-app/src/platform/window_diagnostics.rs](file:///E:/Projects/carambola/native-app/src/platform/window_diagnostics.rs#L334-L335), [L958-L964](file:///E:/Projects/carambola/native-app/src/platform/window_diagnostics.rs#L958-L964); [native-app/src/platform/tray.rs](file:///E:/Projects/carambola/native-app/src/platform/tray.rs#L184), [L231](file:///E:/Projects/carambola/native-app/src/platform/tray.rs#L231), [L944-L1003](file:///E:/Projects/carambola/native-app/src/platform/tray.rs#L944-L1003)
+- **Location:** [native-app/src/platform/window_diagnostics.rs](native-app/src/platform/window_diagnostics.rs#L334-L335), [L958-L964](native-app/src/platform/window_diagnostics.rs#L958-L964); [native-app/src/platform/tray.rs](native-app/src/platform/tray.rs#L184), [L231](native-app/src/platform/tray.rs#L231), [L944-L1003](native-app/src/platform/tray.rs#L944-L1003)
 - **Problem:** `show_tray_menu` on the tray thread calls `trace_native_operation` (`tray.rs:944, 981, 986, 1003`), which synchronously sends `WM_GETTEXT` (`GetWindowTextW`) to all process HWNDs including the UI thread's Overlay/Settings windows, while the UI thread synchronously blocks on the tray thread in `SendMessageW` (`tray.rs:184`) and `worker.join()` (`tray.rs:231`).
 - **Why It Matters / Failure Scenario:** When window diagnostics are enabled (`CARAMBOLA_WINDOW_DIAGNOSTICS=1` or `--features window-diagnostics`), opening/closing the tray menu concurrently with hotkey changes or shutdown causes a permanent AB-BA deadlock.
 - **Recommended Fix:** Use `trace_native_window_brief` on the tray thread and replace `GetWindowTextW` with `SendMessageTimeoutW(..., SMTO_ABORTIFHUNG, 50, ...)` for cross-thread HWNDs.
 - **Severity / Priority:** **High / P1**
 
 #### H11. `FindWindowW(None, title)` Lookup Vulnerable to Foreign Window Title Collisions
-- **Location:** [native-app/src/platform/windows.rs](file:///E:/Projects/carambola/native-app/src/platform/windows.rs#L268-L284), [L299](file:///E:/Projects/carambola/native-app/src/platform/windows.rs#L299), [L398](file:///E:/Projects/carambola/native-app/src/platform/windows.rs#L398), [L1017](file:///E:/Projects/carambola/native-app/src/platform/windows.rs#L1017)
+- **Location:** [native-app/src/platform/windows.rs](native-app/src/platform/windows.rs#L268-L284), [L299](native-app/src/platform/windows.rs#L299), [L398](native-app/src/platform/windows.rs#L398), [L1017](native-app/src/platform/windows.rs#L1017)
 - **Problem:** `activate_overlay`, `save_png_dialog`, and `pick_save_directory` locate Carambola's own windows via `FindWindowW(None, title)` instead of `raw_window_handle` (which `settings_hwnd` already uses at `L117–L135`).
 - **Why It Matters / Failure Scenario:** Any higher Z-order window (browser tab, IDE, or untrusted process) with title `"Carambola screenshot selection"` or `"Carambola Settings"` causes `FindWindowW` to return the foreign HWND, fail the PID check, and break overlay activation and modal dialog ownership.
 - **Recommended Fix:** Delete `find_app_window` and pass `&slint::Window` (extracting the exact HWND via `raw_window_handle`).
 - **Severity / Priority:** **High / P1**
 
 #### H12. Foreground Activation Fragility & Redundant Double `invoke_from_event_loop` Hop
-- **Location:** [native-app/src/platform/windows.rs](file:///E:/Projects/carambola/native-app/src/platform/windows.rs#L252-L266), [L1006-L1033](file:///E:/Projects/carambola/native-app/src/platform/windows.rs#L1006-L1033); [native-app/src/platform/tray.rs](file:///E:/Projects/carambola/native-app/src/platform/tray.rs#L339); [native-app/src/main.rs](file:///E:/Projects/carambola/native-app/src/main.rs#L3830)
+- **Location:** [native-app/src/platform/windows.rs](native-app/src/platform/windows.rs#L252-L266), [L1006-L1033](native-app/src/platform/windows.rs#L1006-L1033); [native-app/src/platform/tray.rs](native-app/src/platform/tray.rs#L339); [native-app/src/main.rs](native-app/src/main.rs#L3830)
 - **Problem:** `TrayState::dispatch` already schedules onto the Slint event loop (`tray.rs:339`), and `main.rs:3830` wraps it in a second `invoke_from_event_loop`. `tray.rs` never calls `AllowSetForegroundWindow(std::process::id())`, and `activate_overlay` discards `SetForegroundWindow`'s return value (`windows.rs:1027`).
 - **Why It Matters / Failure Scenario:** Triggering capture from a global hotkey/tray while another app is active can leave the overlay without keyboard focus, sending `Escape`/`Ctrl+C`/`Ctrl+S` to the underlying app; opening Settings can fail foreground focus and display an error banner.
 - **Recommended Fix:** Remove the duplicate `invoke_from_event_loop`, call `AllowSetForegroundWindow(std::process::id())` on the tray thread before dispatching, and check/log `SetForegroundWindow` failure in `activate_overlay`.
 - **Severity / Priority:** **High / P2**
 
 #### H13. `ensure_start_menu_shortcut()` Runs STA COM (`IShellLinkW`) on an MTA Thread and Races on Every Export
-- **Location:** [native-app/src/platform/windows_notifications.rs](file:///E:/Projects/carambola/native-app/src/platform/windows_notifications.rs#L87-L90), [L181-L246](file:///E:/Projects/carambola/native-app/src/platform/windows_notifications.rs#L181-L246)
+- **Location:** [native-app/src/platform/windows_notifications.rs](native-app/src/platform/windows_notifications.rs#L87-L90), [L181-L246](native-app/src/platform/windows_notifications.rs#L181-L246)
 - **Problem:** Instantiates STA-only `CLSID_ShellLink` inside an MTA thread, rewrites `%APPDATA%\Microsoft\Windows\Start Menu\Programs\Carambola Screenshot Notifications.lnk` on every single screenshot export without a lock, and hardcodes `%APPDATA%` instead of `SHGetKnownFolderPath(&FOLDERID_Programs, ...)`.
 - **Why It Matters / Failure Scenario:** Rapid back-to-back exports race on `STGM_READWRITE` (`STG_E_SHAREVIOLATION`), causing notifications to fail; redirected Start Menu folders are missed.
 - **Recommended Fix:** Guard shortcut setup with a `OnceLock`/`Mutex` (rewrite only if missing or target/AUMID differs), resolve `FOLDERID_Programs` via `SHGetKnownFolderPath`, and run `IShellLinkW` on an STA thread (or register `HKCU\Software\Classes\AppUserModelId\...`).
 - **Severity / Priority:** **High / P2**
 
 #### H14. Unstaged Deletion of `.github/workflows/deploy-website.yml` & Missing CI Quality/Security Gates
-- **Location:** Working tree (`D .github/workflows/deploy-website.yml`), [.github/workflows/windows-native-tests.yml](file:///E:/Projects/carambola/.github/workflows/windows-native-tests.yml#L27-L39), [.github/workflows/release-native.yml](file:///E:/Projects/carambola/.github/workflows/release-native.yml#L27-L60)
+- **Location:** Working tree (`D .github/workflows/deploy-website.yml`), [.github/workflows/windows-native-tests.yml](.github/workflows/windows-native-tests.yml#L27-L39), [.github/workflows/release-native.yml](.github/workflows/release-native.yml#L27-L60)
 - **Problem:**
   1. `.github/workflows/deploy-website.yml` is deleted in the working tree while still documented in `PROJECT_STRUCTURE.md:9` and `README.md:106–107`.
   2. Neither workflow passes `-- -D warnings` to `cargo clippy` (currently **34 bin + 42 test Clippy warnings** silently pass CI).
@@ -257,71 +257,71 @@ Findings are ordered by severity and priority. Every finding is verified against
 ### Medium Findings
 
 #### M1. `AnnotationGeometry::translate_clamped` Teleports Near-Edge Text and Traps Oversized Text at `0.0`
-- **Location:** [native-app/src/core/annotations.rs](file:///E:/Projects/carambola/native-app/src/core/annotations.rs#L387-L403)
+- **Location:** [native-app/src/core/annotations.rs](native-app/src/core/annotations.rs#L387-L403)
 - **Problem:** `Annotation::validate` allows text placed at any `position.x <= width` even when `position.x + rendered.width > width`. However, `translate_clamped` clamps `x` to `0.0 ..= (max_x - rendered.width).max(0.0)`.
 - **Failure Scenario:** A user places `"Long label"` near the right edge and drags it `1 px` vertically — it suddenly jumps dozens of pixels left. Text wider than a narrow crop snaps permanently to `x = 0.0` and cannot be adjusted horizontally.
 - **Recommended Fix:** Preserve existing overhang on perpendicular drags via `let upper_x = (max_x - rendered.width).max(position.x.min(max_x)).clamp(0.0, max_x);` (or clamp initial placement consistently).
 - **Severity / Priority:** **Medium / P2**
 
 #### M2. `annotations_for_render` Assigns Stale `order = document.len()` to Drafts, Causing Wrong Z-Order After Undo/Delete
-- **Location:** [native-app/src/core/annotations.rs](file:///E:/Projects/carambola/native-app/src/core/annotations.rs#L1576-L1597)
+- **Location:** [native-app/src/core/annotations.rs](native-app/src/core/annotations.rs#L1576-L1597)
 - **Problem:** Uncommitted drafts receive `order: self.document.len() as u64`, whereas `AnnotationDocument::add` assigns monotonically increasing `self.next_order` (never decremented on undo/delete/clear).
 - **Failure Scenario:** After undoing an earlier annotation when a `Mosaic` has `order = 2` and `document.len() == 1`, a newly drawn Pen/Arrow/Text preview renders at `order = 1` **underneath** the Mosaic (getting pixelated while drawing), then pops **above** the Mosaic upon mouse release.
 - **Recommended Fix:** Assign `order: self.document.next_order` (or `u64::MAX`) to uncommitted drafts.
 - **Severity / Priority:** **Medium / P2**
 
 #### M3. Single-Click in Mosaic Tool Fails With `Err` Due to Brittle Error-String Matching
-- **Location:** [native-app/src/core/annotations.rs](file:///E:/Projects/carambola/native-app/src/core/annotations.rs#L1558-L1574) vs [L557-L562](file:///E:/Projects/carambola/native-app/src/core/annotations.rs#L557-L562)
+- **Location:** [native-app/src/core/annotations.rs](native-app/src/core/annotations.rs#L1558-L1574) vs [L557-L562](native-app/src/core/annotations.rs#L557-L562)
 - **Problem:** `AnnotationEditor::finish` ignores zero-sized shape/arrow drafts by matching exact error strings, but omits `"mosaic bounds must be finite, non-empty, and within the selected image"`.
 - **Failure Scenario:** Clicking without dragging in the Mosaic tool logs a warning (`Could not finish annotation: mosaic bounds...`) instead of returning `Ok(false)`.
 - **Recommended Fix:** Use a typed `ValidationError::EmptyGeometry` enum or explicit geometry check before calling `document.add`.
 - **Severity / Priority:** **Medium / P2**
 
 #### M4. Hover Cursor vs. Click Action Contradiction for Saved Text Near Selection Resize Edges
-- **Location:** [native-app/src/core/interaction.rs](file:///E:/Projects/carambola/native-app/src/core/interaction.rs#L219-L267)
+- **Location:** [native-app/src/core/interaction.rs](native-app/src/core/interaction.rs#L219-L267)
 - **Problem:** `should_show_movable_cursor` does not inspect `selection_hit`, showing the `move` cursor over saved text near a crop border, while `resolve_pointer_down` checks `SelectionHit::Resize(_)` before `hit_text_id` and starts resizing the crop instead of moving/editing the text.
 - **Failure Scenario:** User sees a `move` cursor on a text annotation near the crop edge, clicks to grab/edit it, and unintentionally resizes the screenshot selection.
 - **Recommended Fix:** Include `selection_hit` in `HoverCursorContext` (or let an exact `hit_text_id` inside selection bounds take precedence over `SelectionHit::Resize(_)` in Text mode).
 - **Severity / Priority:** **Medium / P2**
 
 #### M5. `RepositionTextDraft` Status Message Overwritten Immediately by `show_text_editor` & Open Toolbar Popups Never Dismiss on Canvas Click
-- **Location:** [native-app/src/main.rs](file:///E:/Projects/carambola/native-app/src/main.rs#L634), [L1710-L1712](file:///E:/Projects/carambola/native-app/src/main.rs#L1710-L1712), [L1589-L1680](file:///E:/Projects/carambola/native-app/src/main.rs#L1589-L1680)
+- **Location:** [native-app/src/main.rs](native-app/src/main.rs#L634), [L1710-L1712](native-app/src/main.rs#L1710-L1712), [L1589-L1680](native-app/src/main.rs#L1589-L1680)
 - **Problem:** `L1711` sets `"Text position updated."`, and `L1712` calls `show_text_editor(...)`, which resets `text_entry_message` to `""` (`L634`). Separately, clicking the canvas while `color-palette-open` or `size-menu-open` is true leaves those popups floating open over the canvas.
 - **Recommended Fix:** Pass an optional message to `show_text_editor` (or set the message after calling it), and close `color-palette-open`/`size-menu-open` on canvas pointer-down outside the toolbar.
 - **Severity / Priority:** **Medium / P2**
 
 #### M6. `ViewportToFrame::validate(1.0)` Rejects Valid Windows at 175%–300% Fractional/High Windows DPI
-- **Location:** [native-app/src/core/geometry.rs](file:///E:/Projects/carambola/native-app/src/core/geometry.rs#L79-L93), [L132-L153](file:///E:/Projects/carambola/native-app/src/core/geometry.rs#L132-L153)
+- **Location:** [native-app/src/core/geometry.rs](native-app/src/core/geometry.rs#L79-L93), [L132-L153](native-app/src/core/geometry.rs#L132-L153)
 - **Problem:** `validate(1.0)` enforces a fixed `1.0` **physical**-pixel tolerance. At 175% (`1920/1.75 = 1097.14`), 225% (`3840/2.25 = 1706.67`), or 250% DPI, a 1-logical-pixel rounding difference from Slint/winit yields `1.75–2.5` physical pixels of error (`> 1.0`), causing `transform_for` to reject **all** pointer events.
 - **Recommended Fix:** Scale the tolerance by `scale_factor` (`tolerance_px.max(self.scale_factor)`), which still rejects genuine DPI mismatches (hundreds of pixels).
 - **Severity / Priority:** **Medium / P2**
 
 #### M7. `CaptureSession` Lacks a Generation Token; Stale Worker `finish()` Can Clobber a New Session
-- **Location:** [native-app/src/core/session.rs](file:///E:/Projects/carambola/native-app/src/core/session.rs#L11-L61)
+- **Location:** [native-app/src/core/session.rs](native-app/src/core/session.rs#L11-L61)
 - **Problem:** `finish(&self)` unconditionally stores `IDLE` (`L50`). If capture #1 is cancelled while its worker thread is still running and capture #2 starts immediately, capture #1's late error/cleanup `finish()` resets capture #2 to `IDLE`, allowing overlapping capture sessions.
 - **Recommended Fix:** Pack a monotonic session generation into an `AtomicU64` and require a `SessionToken` on `capture_ready`/`finish`/`cancel`.
 - **Severity / Priority:** **Medium / P2**
 
 #### M8. `ensure_png_extension` Rejects Legitimate Dotted Filenames (`report.v1.2`) and Accepts Empty Paths
-- **Location:** [native-app/src/core/export.rs](file:///E:/Projects/carambola/native-app/src/core/export.rs#L27-L36)
+- **Location:** [native-app/src/core/export.rs](native-app/src/core/export.rs#L27-L36)
 - **Problem:** `path.extension()` sees `"2"` on `"report.v1.2"` and rejects it; `PathBuf::from("")` returns `Ok("")`.
 - **Recommended Fix:** Verify `path.file_name().is_some()`, accept `.png` case-insensitively, and append `.png` rather than rejecting arbitrary dots in filename stems (or reject only known non-PNG formats).
 - **Severity / Priority:** **Medium / P2**
 
 #### M9. `TempPreviewFile` Handle-Drop Ordering, Crash Orphan Leaks, UNC/Extended-Path URI Corruption, and Unnecessary 4K Clone
-- **Location:** [native-app/src/core/notification_preview.rs](file:///E:/Projects/carambola/native-app/src/core/notification_preview.rs#L17-L21), [L58-L93](file:///E:/Projects/carambola/native-app/src/core/notification_preview.rs#L58-L93), [L107-L129](file:///E:/Projects/carambola/native-app/src/core/notification_preview.rs#L107-L129)
+- **Location:** [native-app/src/core/notification_preview.rs](native-app/src/core/notification_preview.rs#L17-L21), [L58-L93](native-app/src/core/notification_preview.rs#L58-L93), [L107-L129](native-app/src/core/notification_preview.rs#L107-L129)
 - **Problem:** On write error (`L76–L77`), `fs::remove_file(&path)` runs before `drop(file)` (Windows open-handle conflict); `local_file_uri` corrupts `\\server\share\a.png` (`file:////...`) and `\\?\C:\a.png`; `thumbnail()` clones the entire 4K RGBA buffer (`L18`) and `TempPreviewFile::create` calls `file.sync_all()` for a disposable temp thumbnail; crash/exit leaves sensitive screenshot PNGs in `%TEMP%\Carambola\ToastPreviews\`.
 - **Recommended Fix:** `drop(file)` before `remove_file`; borrow `&[u8]` in `thumbnail()`; drop `sync_all()` on temp preview; normalize UNC/`\\?\` paths in `local_file_uri`; sweep stale temp PNGs at startup.
 - **Severity / Priority:** **Medium / P2**
 
 #### M10. `AppSettings` Load TOCTOU, Unchecked Read-Only Save Dir, Empty Env-Var Relative Path, and OneDrive Redirected Pictures
-- **Location:** [native-app/src/core/settings.rs](file:///E:/Projects/carambola/native-app/src/core/settings.rs#L29-L42), [L57-L111](file:///E:/Projects/carambola/native-app/src/core/settings.rs#L57-L111)
+- **Location:** [native-app/src/core/settings.rs](native-app/src/core/settings.rs#L29-L42), [L57-L111](native-app/src/core/settings.rs#L57-L111)
 - **Problem:** `load()` checks `path.exists()` before `read_to_string()` (TOCTOU); `validate_save_directory` only tests `read_dir` (accepts read-only folders); empty `APPDATA=""` yields a relative path `Carambola\settings.json`; hardcoded `%USERPROFILE%\Pictures` misses OneDrive Known Folder Move (`FOLDERID_Pictures`).
 - **Recommended Fix:** Read directly and match `ErrorKind::NotFound`, filter empty env vars, test writability with a probe file in `validate_save_directory`, and resolve `FOLDERID_Pictures` via `SHGetKnownFolderPath` on Windows.
 - **Severity / Priority:** **Medium / P2**
 
 #### M11. `AnnotationEditor::begin_move_annotation` Does Not Clear `self.text_draft`
-- **Location:** [native-app/src/core/annotations.rs](file:///E:/Projects/carambola/native-app/src/core/annotations.rs#L1355-L1376)
+- **Location:** [native-app/src/core/annotations.rs](native-app/src/core/annotations.rs#L1355-L1376)
 - **Problem:** Unlike `begin`, `begin_text_annotation`, and `begin_text_edit`, `begin_move_annotation` clears `self.draft` but leaves `self.text_draft` intact, which would allow `annotations_for_render` to apply both drafts simultaneously if ever called while `text_draft` is set.
 - **Recommended Fix:** Add `self.text_draft = None;` in `begin_move_annotation`.
 - **Severity / Priority:** **Medium / P3**
@@ -338,19 +338,19 @@ Grouped here by module to avoid repeating platform-integration root causes:
 - **Severity / Priority:** **Medium / P2**
 
 #### M13. Software Rasterizer Overdraw & Alpha Accumulation + Unnecessary Empty Layer Composites
-- **Location:** [native-app/src/core/annotation_render.rs](file:///E:/Projects/carambola/native-app/src/core/annotation_render.rs#L169-L195), [L337-L397](file:///E:/Projects/carambola/native-app/src/core/annotation_render.rs#L337-L397)
+- **Location:** [native-app/src/core/annotation_render.rs](native-app/src/core/annotation_render.rs#L169-L195), [L337-L397](native-app/src/core/annotation_render.rs#L337-L397)
 - **Problem:** `line()` stamps a full filled disc every `0.5 px` (~36× overdraw at stroke width 18 px, and up to 16,384 segments per ellipse); semi-transparent `StrokeColor` accumulates alpha unevenly; `render_composite` scans and clears the full layer even when empty.
 - **Recommended Fix:** Track `layer_dirty: bool` to skip empty composites, and rasterize segments via capsule SDF within padded segment bounds.
 - **Severity / Priority:** **Medium / P2**
 
 #### M14. Experimental macOS Adapter: AppleScript Newline Injection & Missing `@autoreleasepool`
-- **Location:** [native-app/src/platform/macos.rs](file:///E:/Projects/carambola/native-app/src/platform/macos.rs#L40-L42), [L61-L99](file:///E:/Projects/carambola/native-app/src/platform/macos.rs#L61-L99); [native-app/src/platform/macos_vision.m](file:///E:/Projects/carambola/native-app/src/platform/macos_vision.m#L8-L82)
+- **Location:** [native-app/src/platform/macos.rs](native-app/src/platform/macos.rs#L40-L42), [L61-L99](native-app/src/platform/macos.rs#L61-L99); [native-app/src/platform/macos_vision.m](native-app/src/platform/macos_vision.m#L8-L82)
 - **Problem:** `escape_applescript_string` omits `\r`/`\n` (legal in macOS folder names), allowing AppleScript breakout in `osascript`; `carambola_vision_ocr` runs on a Rust worker thread without `@autoreleasepool`, leaking Objective-C objects.
 - **Recommended Fix:** Pass paths via `osascript` `on run argv` (zero string interpolation) and wrap `carambola_vision_ocr` in `@autoreleasepool { ... }`.
 - **Severity / Priority:** **Medium / P3** (experimental non-release target)
 
 #### M15. Dependency Bloat, Unused Features/Crates, and Undocumented Vendored `winit-0.30.13`
-- **Location:** [native-app/Cargo.toml](file:///E:/Projects/carambola/native-app/Cargo.toml#L17-L74), [native-app/vendor/winit-0.30.13/](file:///E:/Projects/carambola/native-app/vendor/winit-0.30.13/)
+- **Location:** [native-app/Cargo.toml](native-app/Cargo.toml#L17-L74), [native-app/vendor/winit-0.30.13/](native-app/vendor/winit-0.30.13/)
 - **Problem:**
   - `renderer-femtovg` (`Cargo.toml:20`) is enabled even though Windows explicitly selects `renderer_name("software")` (`main.rs:2407`).
   - Slint's `"system-tray"` feature (`Cargo.toml:24`) is enabled but unused (custom Win32 tray in `tray.rs`).
@@ -362,7 +362,7 @@ Grouped here by module to avoid repeating platform-integration root causes:
 - **Severity / Priority:** **Medium / P3**
 
 #### M16. Documentation & Website Drift From Live Implementation
-- **Location:** [website/src/App.tsx](file:///E:/Projects/carambola/website/src/App.tsx#L25-L56), [native-app/WINDOWS_MANUAL_REGRESSION.md](file:///E:/Projects/carambola/native-app/WINDOWS_MANUAL_REGRESSION.md#L3-L27), [README.md](file:///E:/Projects/carambola/README.md#L37-L47), [ARCHITECTURE.md](file:///E:/Projects/carambola/ARCHITECTURE.md#L21-L35), [PROJECT_STRUCTURE.md](file:///E:/Projects/carambola/PROJECT_STRUCTURE.md#L9-L16)
+- **Location:** [website/src/App.tsx](website/src/App.tsx#L25-L56), [native-app/WINDOWS_MANUAL_REGRESSION.md](native-app/WINDOWS_MANUAL_REGRESSION.md#L3-L27), [README.md](README.md#L37-L47), [ARCHITECTURE.md](ARCHITECTURE.md#L21-L35), [PROJECT_STRUCTURE.md](PROJECT_STRUCTURE.md#L9-L16)
 - **Problem:**
   - `website/src/App.tsx:25,53` advertises **8 annotation colors** (app has **5**) and `"Capture Screen"` (tray says `"New Screenshot"`).
   - `WINDOWS_MANUAL_REGRESSION.md` references obsolete `"Phase 8.4"`, `"primary monitor"` (now cursor monitor), and nonexistent `"Done"` button, and has no checks for the new mouse model.
@@ -390,7 +390,7 @@ Grouped here by module to avoid repeating platform-integration root causes:
 - **L4 (`atomic_file.rs:20–53`):** `fs::rename` on Windows lacks a short retry loop for transient Defender/OneDrive `ERROR_SHARING_VIOLATION` locks, and `.carambola-save-*.tmp` files are not marked `FILE_ATTRIBUTE_HIDDEN`.
 - **L5 (`display.rs:53, 60`):** `PhysicalBounds` has `pub` fields; `right == i32::MIN` causes `self.right - 1` underflow. Compute in `i128` or encapsulate fields.
 - **L6 (`tray.rs:70–74`):** `.encode_utf16().take(info.len() - 1)` can split a UTF-16 surrogate pair in balloon text.
-- **L7 (`window_diagnostics.rs:497, 690, 872`):** `EnumChildWindows` returning `FALSE` on childless windows logs false-positive errors; `TASKBAR_ROOTS`/`PROCESS_IMAGE_CACHE` go stale over time; `redact_user_profile` lacks a path-separator check (`C:\Users\Ali` partially redacts `C:\Users\Alice`).
+- **L7 (`window_diagnostics.rs:497, 690, 872`):** `EnumChildWindows` returning `FALSE` on childless windows logs false-positive errors; `TASKBAR_ROOTS`/`PROCESS_IMAGE_CACHE` go stale over time; `redact_user_profile` lacks a path-separator check, so a profile path that is a string prefix of another profile path can be partially redacted.
 - **L8 (`selection.rs:100–153`):** On tiny crops (`width <= 10 px` or `height <= 10 px` logical), resize handles cover the entire interior, making drawing/text placement unreachable.
 - **L9 (`ocr.rs:8`):** `OcrCompletion` derives `Debug` with raw recognized `text`; implement a redacting `Debug` impl so future debug logs cannot accidentally leak screen PII/passwords.
 - **L10 (`export.rs:8–19`):** `PngEncoder::new` uses default compression; `CompressionType::Fast` + `FilterType::Sub` significantly reduces 4K save latency.

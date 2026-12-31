@@ -3,7 +3,7 @@
 | Field | Value |
 |---|---|
 | Assessment date | 2026-12-27 (local time UTC+03:00; final snapshot 11:21) |
-| Repository | `E:\Projects\carambola` (origin: `https://github.com/ahmetfsyn/carambola`) |
+| Repository | `carambola` (origin: `https://github.com/ahmetfsyn/carambola`) |
 | Inspected branch | `feat/annotation-ux-mouse-interactions` |
 | Inspected commit | `cfd8a4c681686c96471d4cc5416e3153949745f8` (`cfd8a4c`, 2026-11-09, `fix(ci): guard native release jobs to version tags`) |
 | Working tree | **Dirty** — 1 tracked deletion, 7 modified tracked files, 5 untracked items; no staged changes |
@@ -478,7 +478,7 @@ Summary: **5 Critical, 14 High, 18 Medium, 8 Low/Informational.**
 
 ### 5.1 Checks actually executed by this audit
 
-All commands were run from `E:\Projects\carambola` unless noted.
+All commands were run from the repository root unless noted.
 
 | Check | Command | Result |
 |---|---|---|
@@ -707,13 +707,13 @@ Remote state: `git ls-remote --heads origin` returned `dev = cfd8a4c…`, `maste
 
 | Working directory | Command | Observed output / exit |
 |---|---|---|
-| `E:\Projects\carambola\native-app` | `cargo fmt --all -- --check` | exit 0, no output |
-| `E:\Projects\carambola\native-app` | `cargo test --locked --all-targets` | exit 0; `test result: ok. 146 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.13s` |
-| `E:\Projects\carambola\native-app` | `cargo clippy --locked --all-targets` | exit 0; `carambola-native (bin)` 34 warnings (4 duplicates); `(bin test)` 40 warnings (18 duplicates); `winit (build script)` 1 warning |
-| `E:\Projects\carambola\native-app` | `./tools/Test-ReleaseMetadata.ps1` | `Release metadata validation tests passed.` |
-| `E:\Projects\carambola\website` | `npx tsc --noEmit` | exit 0, no output |
-| `E:\Projects\carambola` | `git ls-remote --heads origin` | exit 0; remote refs listed in §1.5 |
-| `E:\Projects\carambola` | `Get-Command gh` | no result (`gh` not installed) |
+| `native-app/` | `cargo fmt --all -- --check` | exit 0, no output |
+| `native-app/` | `cargo test --locked --all-targets` | exit 0; `test result: ok. 146 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.13s` |
+| `native-app/` | `cargo clippy --locked --all-targets` | exit 0; `carambola-native (bin)` 34 warnings (4 duplicates); `(bin test)` 40 warnings (18 duplicates); `winit (build script)` 1 warning |
+| `native-app/` | `./tools/Test-ReleaseMetadata.ps1` | `Release metadata validation tests passed.` |
+| `website/` | `npx tsc --noEmit` | exit 0, no output |
+| repository root | `git ls-remote --heads origin` | exit 0; remote refs listed in §1.5 |
+| repository root | `Get-Command gh` | no result (`gh` not installed) |
 
 ### 9.3 Not verified / limitations
 

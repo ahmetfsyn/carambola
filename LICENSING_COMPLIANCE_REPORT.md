@@ -1,7 +1,7 @@
 ﻿# Carambola — Licensing Compliance Report
 
 - **Date:** 2026-12-30
-- **Repository:** `E:\Projects\carambola`
+- **Repository:** `ahmetfsyn/carambola`
 - **Branch:** `feat/annotation-ux-mouse-interactions`
 - **HEAD:** `cfd8a4c` (`fix(ci): guard native release jobs to version tags`)
 - **Scope:** Licenses, third-party notices, Slint attribution, contribution terms,
