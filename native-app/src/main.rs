@@ -31,6 +31,8 @@ use core::{
     settings::{self, AppSettings, StartupRegistrar},
 };
 use overlay_ui::{AboutPrototype, OverlayPrototype, SettingsPrototype};
+#[cfg(target_os = "linux")]
+use overlay_ui::{ControlPrototype, TrayPrototype};
 use slint::private_unstable_api::re_exports::{PointerEventButton, PointerEventKind};
 use slint::winit_030::{winit, EventResult, WinitWindowAccessor};
 use slint::{ComponentHandle, Image, Rgba8Pixel, SharedPixelBuffer};
@@ -2424,7 +2426,7 @@ fn schedule_window_reveal<T: ComponentHandle + 'static>(weak: slint::Weak<T>) {
         let Some(window) = weak.upgrade() else {
             return;
         };
-        match platform::windows::reveal_window_if_ready(window.window()) {
+        match platform::reveal_window_if_ready(window.window()) {
             Ok(true) => {}
             Ok(false) => schedule_window_reveal(weak.clone()),
             Err(error) => log::warn!("Could not reveal window: {error}"),
@@ -2433,6 +2435,23 @@ fn schedule_window_reveal<T: ComponentHandle + 'static>(weak: slint::Weak<T>) {
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
+    #[cfg(target_os = "linux")]
+    let smoke_test = std::env::args_os().any(|argument| argument == "--smoke-test");
+    if std::env::args_os().any(|argument| argument == "--version") {
+        println!("Carambola {}", env!("CARGO_PKG_VERSION"));
+        return Ok(());
+    }
+    if std::env::args_os().any(|argument| argument == "--help") {
+        println!(
+            "Carambola {}\n\nUsage: carambola [--version] [--help]\n\nLaunch Carambola to start it in the system tray. Use the configured capture shortcut or tray menu to take a screenshot.",
+            env!("CARGO_PKG_VERSION")
+        );
+        #[cfg(target_os = "linux")]
+        println!(
+            "\nLinux environment signals:\n  WAYLAND_DISPLAY  enables the XDG Desktop Portal capture and shortcut backends\n  DISPLAY          enables direct X11 capture and XGrabKey shortcuts"
+        );
+        return Ok(());
+    }
     let startup_started = Instant::now();
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
     #[cfg(target_os = "windows")]
@@ -2468,6 +2487,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 return Ok(());
             }
         };
+    #[cfg(target_os = "linux")]
+    let _single_instance =
+        match platform::linux::SingleInstanceGuard::acquire().map_err(std::io::Error::other)? {
+            Some(guard) => guard,
+            None => {
+                log::info!("Carambola is already running in this desktop session");
+                return Ok(());
+            }
+        };
     platform::initialize().map_err(std::io::Error::other)?;
     #[cfg(target_os = "windows")]
     if let Err(error) = platform::initialize_notification_registration() {
@@ -2497,6 +2525,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             backend_result.is_ok()
         ));
         backend_result?;
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let backend_result = slint::BackendSelector::new()
+            .backend_name("winit".into())
+            .select();
+        platform::trace_event(&format!(
+            "backend.select.after success={}",
+            backend_result.is_ok()
+        ));
+        backend_result?;
+        slint::set_xdg_app_id("io.carambola.Carambola").map_err(std::io::Error::other)?;
     }
     log::info!("Carambola capture app started");
 
@@ -2830,6 +2870,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         Arc::new(Mutex::new(None));
     #[cfg(target_os = "windows")]
     let tray_service_for_shortcut = tray_service_slot.clone();
+    #[cfg(target_os = "linux")]
+    let linux_shortcut_slot: Arc<Mutex<Option<platform::linux::ShortcutService>>> =
+        Arc::new(Mutex::new(None));
+    #[cfg(target_os = "linux")]
+    let linux_shortcut_for_callback = linux_shortcut_slot.clone();
     let weak_settings_for_shortcut = settings_window.as_weak();
     settings_window.on_shortcut_key_captured(move |text, control, shift, alt, meta| {
         let requested =
@@ -2863,14 +2908,40 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         None => Err("The tray hotkey service is unavailable".into()),
                     }
                 }
-                #[cfg(not(target_os = "windows"))]
+                #[cfg(target_os = "linux")]
+                {
+                    let mut settings_guard = settings_for_shortcut
+                        .lock()
+                        .expect("application settings lock");
+                    let mut service_guard = linux_shortcut_for_callback
+                        .lock()
+                        .expect("Linux shortcut service slot lock");
+                    match service_guard.as_mut() {
+                        Some(service) => settings::change_shortcut(
+                            &mut settings_guard,
+                            requested,
+                            service,
+                            |updated| {
+                                let path = settings_path_for_shortcut
+                                    .as_ref()
+                                    .as_ref()
+                                    .ok_or_else(|| {
+                                        "Carambola settings file path is unavailable".to_string()
+                                    })?;
+                                updated.save_to(path)
+                            },
+                        ),
+                        None => Err("The Linux shortcut service is unavailable".into()),
+                    }
+                }
+                #[cfg(not(any(target_os = "windows", target_os = "linux")))]
                 {
                     let _ = (
                         requested,
                         &settings_for_shortcut,
                         &settings_path_for_shortcut,
                     );
-                    Err("Global shortcut changes are currently supported on Windows only".into())
+                    Err("Global shortcut changes are not supported on this platform".into())
                 }
             }
         };
@@ -4272,6 +4343,200 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         *tray_service_slot.lock().expect("tray service slot lock") = Some(service);
     }
 
+    #[cfg(target_os = "linux")]
+    let _linux_tray: Option<TrayPrototype> = {
+        let weak_overlay = overlay.as_weak();
+        let weak_settings = settings_window.as_weak();
+        let weak_about = about_window.as_weak();
+        let control_window = ControlPrototype::new()?;
+        let weak_control = control_window.as_weak();
+        let startup_hotkey = application_settings
+            .lock()
+            .expect("application settings lock")
+            .capture_shortcut;
+        control_window.set_capture_shortcut(startup_hotkey.display().into());
+        let tray_available = platform::linux::tray_watcher_available();
+        control_window.set_tray_available(tray_available);
+
+        control_window.on_new_screenshot(linux_action_handler(
+            AppAction::StartCapture,
+            &weak_overlay,
+            &weak_settings,
+            &weak_about,
+            &weak_control,
+            &application_settings,
+        ));
+        control_window.on_open_settings(linux_action_handler(
+            AppAction::OpenSettings,
+            &weak_overlay,
+            &weak_settings,
+            &weak_about,
+            &weak_control,
+            &application_settings,
+        ));
+        control_window.on_open_about(linux_action_handler(
+            AppAction::OpenAbout,
+            &weak_overlay,
+            &weak_settings,
+            &weak_about,
+            &weak_control,
+            &application_settings,
+        ));
+        control_window.on_quit_app(|| {
+            let _ = slint::quit_event_loop();
+        });
+
+        let mut tray = None;
+        if tray_available {
+            match TrayPrototype::new() {
+                Ok(tray_icon) => {
+                    tray_icon.on_new_screenshot(linux_action_handler(
+                        AppAction::StartCapture,
+                        &weak_overlay,
+                        &weak_settings,
+                        &weak_about,
+                        &weak_control,
+                        &application_settings,
+                    ));
+                    tray_icon.on_open_settings(linux_action_handler(
+                        AppAction::OpenSettings,
+                        &weak_overlay,
+                        &weak_settings,
+                        &weak_about,
+                        &weak_control,
+                        &application_settings,
+                    ));
+                    tray_icon.on_open_about(linux_action_handler(
+                        AppAction::OpenAbout,
+                        &weak_overlay,
+                        &weak_settings,
+                        &weak_about,
+                        &weak_control,
+                        &application_settings,
+                    ));
+                    {
+                        let weak_control = weak_control.clone();
+                        tray_icon.on_open_control(move || {
+                            if let Some(control) = weak_control.upgrade() {
+                                if let Err(error) = show_linux_window(&control) {
+                                    log::warn!(
+                                        "Could not open the Carambola control window: {error}"
+                                    );
+                                }
+                            }
+                        });
+                    }
+                    tray_icon.on_quit_app(|| {
+                        let _ = slint::quit_event_loop();
+                    });
+                    log::info!("Linux StatusNotifierItem tray registered");
+                    tray = Some(tray_icon);
+                }
+                Err(error) => {
+                    log::warn!(
+                        "A StatusNotifierItem watcher exists, but the tray icon could not be created: {error}"
+                    );
+                }
+            }
+        } else {
+            log::warn!(
+                "No StatusNotifierItem watcher was found. On GNOME install the AppIndicator and KStatusNotifierItem Support extension; using the control window instead."
+            );
+        }
+        let tray_ready = tray.is_some();
+        control_window.set_tray_available(tray_ready);
+        control_window.window().on_close_requested(move || {
+            if !tray_ready {
+                let _ = slint::quit_event_loop();
+            }
+            slint::CloseRequestResponse::HideWindow
+        });
+        if !tray_ready {
+            if let Err(error) = show_linux_window(&control_window) {
+                log::warn!("Could not show the Carambola control window: {error}");
+            }
+        }
+
+        let weak_overlay_shortcut = weak_overlay.clone();
+        let weak_control_status = weak_control.clone();
+        let weak_settings_status = weak_settings.clone();
+        let service = platform::linux::ShortcutService::start(
+            move || {
+                if let Some(overlay) = weak_overlay_shortcut.upgrade() {
+                    overlay.invoke_request_capture();
+                }
+            },
+            startup_hotkey,
+            move |state, warning| {
+                let weak_control = weak_control_status.clone();
+                let weak_settings = weak_settings_status.clone();
+                let warning_for_ui = warning.clone();
+                let _ = slint::invoke_from_event_loop(move || {
+                    if let Some(control) = weak_control.upgrade() {
+                        control.set_shortcut_warning(
+                            warning_for_ui.clone().unwrap_or_default().into(),
+                        );
+                    }
+                    if let Some(settings_window) = weak_settings.upgrade() {
+                        if let Some(message) = warning_for_ui {
+                            settings_window.set_settings_message(message.into());
+                        }
+                    }
+                });
+                if state == core::hotkey::RegistrationState::Registered {
+                    log::info!("Linux global capture shortcut registered");
+                }
+            },
+        )
+        .map_err(std::io::Error::other)?;
+        *linux_shortcut_slot
+            .lock()
+            .expect("Linux shortcut service slot lock") = Some(service);
+        if smoke_test {
+            let weak_settings = settings_window.as_weak();
+            let weak_about = about_window.as_weak();
+            let weak_overlay_smoke = weak_overlay.clone();
+            slint::Timer::single_shot(std::time::Duration::from_millis(300), move || {
+                if let Some(settings_window) = weak_settings.upgrade() {
+                    if let Err(error) = show_linux_window(&settings_window) {
+                        log::error!("smoke_test.settings_show_failed error={error}");
+                    }
+                }
+                if let Some(about_window) = weak_about.upgrade() {
+                    if let Err(error) = show_linux_window(&about_window) {
+                        log::error!("smoke_test.about_show_failed error={error}");
+                    }
+                }
+                if let Some(overlay) = weak_overlay_smoke.upgrade() {
+                    overlay.invoke_request_capture();
+                } else {
+                    log::error!("smoke_test.overlay_unavailable");
+                }
+                log::info!("smoke_test.windows_opened");
+            });
+            let weak_overlay_state = weak_overlay.clone();
+            slint::Timer::single_shot(std::time::Duration::from_millis(3000), move || {
+                match weak_overlay_state.upgrade() {
+                    Some(overlay) => log::info!(
+                        "smoke_test.overlay_visible={} status={}",
+                        overlay.window().is_visible(),
+                        overlay.get_export_status()
+                    ),
+                    None => log::error!("smoke_test.overlay_unavailable"),
+                }
+            });
+            let hold_millis = std::env::var("CARAMBOLA_SMOKE_TEST_MS")
+                .ok()
+                .and_then(|value| value.parse::<u64>().ok())
+                .unwrap_or(5000);
+            slint::Timer::single_shot(std::time::Duration::from_millis(hold_millis), || {
+                log::info!("smoke_test.quit");
+                let _ = slint::quit_event_loop();
+            });
+        }
+        tray
+    };
+
     platform::trace_event("event_loop.first_callback.queue.before");
     let weak_overlay_startup = overlay.as_weak();
     let first_callback_result = slint::invoke_from_event_loop(move || {
@@ -4294,19 +4559,113 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         first_callback_result.is_ok()
     ));
     platform::trace_event("main.before_event_loop");
-    #[cfg(target_os = "windows")]
+    #[cfg(any(target_os = "windows", target_os = "linux"))]
     let event_loop_result = slint::run_event_loop_until_quit();
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(not(any(target_os = "windows", target_os = "linux")))]
     let event_loop_result = slint::run_event_loop();
     platform::trace_event(&format!(
         "main.event_loop.returned result={event_loop_result:?}"
     ));
     #[cfg(target_os = "windows")]
     platform::shutdown_notification_worker();
+    #[cfg(target_os = "linux")]
+    platform::shutdown();
     event_loop_result?;
     platform::trace_event("main.after_event_loop");
     platform::trace_event("main.before_overlay_component_drop");
     Ok(())
+}
+
+#[cfg(target_os = "linux")]
+fn show_linux_window<T: ComponentHandle>(window: &T) -> Result<(), slint::PlatformError> {
+    window.window().set_minimized(false);
+    window.show()?;
+    window.window().request_redraw();
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+fn refresh_linux_settings(
+    settings_window: &SettingsPrototype,
+    application_settings: &Arc<Mutex<AppSettings>>,
+) {
+    if let Ok(settings) = application_settings.lock() {
+        settings_window.set_save_directory(
+            settings
+                .save_directory
+                .as_ref()
+                .map(|path| path.display().to_string())
+                .unwrap_or_default()
+                .into(),
+        );
+        settings_window.set_capture_shortcut(settings.capture_shortcut.display().into());
+        settings_window.set_notifications_enabled(settings.notifications_enabled);
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn linux_action_handler(
+    action: AppAction,
+    weak_overlay: &slint::Weak<OverlayPrototype>,
+    weak_settings: &slint::Weak<SettingsPrototype>,
+    weak_about: &slint::Weak<AboutPrototype>,
+    weak_control: &slint::Weak<ControlPrototype>,
+    application_settings: &Arc<Mutex<AppSettings>>,
+) -> impl Fn() + 'static {
+    let weak_overlay = weak_overlay.clone();
+    let weak_settings = weak_settings.clone();
+    let weak_about = weak_about.clone();
+    let weak_control = weak_control.clone();
+    let application_settings = application_settings.clone();
+    move || {
+        dispatch_linux_action(
+            action,
+            &weak_overlay,
+            &weak_settings,
+            &weak_about,
+            &weak_control,
+            &application_settings,
+        );
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[allow(clippy::too_many_arguments)]
+fn dispatch_linux_action(
+    action: AppAction,
+    weak_overlay: &slint::Weak<OverlayPrototype>,
+    weak_settings: &slint::Weak<SettingsPrototype>,
+    weak_about: &slint::Weak<AboutPrototype>,
+    weak_control: &slint::Weak<ControlPrototype>,
+    application_settings: &Arc<Mutex<AppSettings>>,
+) {
+    match action {
+        AppAction::StartCapture => {
+            if let Some(overlay) = weak_overlay.upgrade() {
+                overlay.invoke_request_capture();
+            }
+        }
+        AppAction::OpenSettings => {
+            if let Some(settings_window) = weak_settings.upgrade() {
+                refresh_linux_settings(&settings_window, application_settings);
+                settings_window.set_shortcut_recording(false);
+                if let Err(error) = show_linux_window(&settings_window) {
+                    log::warn!("Could not open Settings: {error}");
+                }
+            }
+        }
+        AppAction::OpenAbout => {
+            if let Some(about_window) = weak_about.upgrade() {
+                if let Err(error) = show_linux_window(&about_window) {
+                    log::warn!("Could not open About Carambola: {error}");
+                }
+            }
+        }
+        AppAction::Quit => {
+            let _ = slint::quit_event_loop();
+        }
+    }
+    let _ = weak_control;
 }
 
 #[cfg(test)]

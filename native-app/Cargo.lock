@@ -686,9 +686,12 @@ name = "carambola"
 version = "1.3.0"
 dependencies = [
  "arboard",
+ "async-channel",
+ "async-io",
  "cc",
  "embed-resource",
  "env_logger",
+ "futures-lite",
  "i-slint-backend-testing",
  "image",
  "log",
@@ -701,6 +704,8 @@ dependencies = [
  "slint",
  "slint-build",
  "windows",
+ "x11rb",
+ "zbus",
 ]
 
 [[package]]

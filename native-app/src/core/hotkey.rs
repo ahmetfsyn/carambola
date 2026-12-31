@@ -69,7 +69,7 @@ impl HotkeyConfig {
         meta: bool,
     ) -> Result<Self, &'static str> {
         if meta {
-            return Err("The Windows key is not supported for the capture shortcut");
+            return Err("The Windows or Super key is not supported for the capture shortcut");
         }
         let mut chars = text.chars();
         let Some(character) = chars.next() else {
@@ -81,7 +81,7 @@ impl HotkeyConfig {
         let (virtual_key, key_character) = match slint_named_key(character) {
             Some(virtual_key) => (virtual_key, 0),
             None if !character.is_control() && character.len_utf16() == 1 => (0, character as u32),
-            None => return Err("This key cannot be registered as a Windows global shortcut"),
+            None => return Err("This key cannot be registered as a global shortcut"),
         };
         let config = Self {
             modifiers: (if control { MOD_CONTROL } else { 0 })
