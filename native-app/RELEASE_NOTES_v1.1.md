@@ -24,7 +24,9 @@ version under the two-part scheme is `1.1`.
 - Complete physical regression testing on multi-monitor and mixed-DPI setups,
   and interactive verification of the final packaged Copy, Save, OCR, and toast
   flows are pending. Do not describe those as verified until tested.
-- The repository has no project license file. Do not assume open-source terms.
+- This release candidate was published before the project license file was added.
+  The current repository is source-available under the PolyForm Noncommercial
+  License 1.0.0; see `LICENSE` in the repository root.
 
 See [the native app README](README.md) for installation, usage, build steps, and
 privacy details.

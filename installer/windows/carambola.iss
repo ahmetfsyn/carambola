@@ -3,6 +3,8 @@
 #define AppExe GetEnv("CARAMBOLA_EXE")
 #define AppIcon GetEnv("CARAMBOLA_ICON")
 #define AppReadme GetEnv("CARAMBOLA_INSTALL_README")
+#define AppLicense GetEnv("CARAMBOLA_LICENSE")
+#define AppNotices GetEnv("CARAMBOLA_THIRD_PARTY_NOTICES")
 
 #if AppVersion == ""
   #error CARAMBOLA_VERSION must be set by scripts/build-windows-installer.ps1
@@ -15,6 +17,12 @@
 #endif
 #if AppReadme == ""
   #error CARAMBOLA_INSTALL_README must point to the installation notes
+#endif
+#if AppLicense == ""
+  #error CARAMBOLA_LICENSE must point to the project LICENSE file
+#endif
+#if AppNotices == ""
+  #error CARAMBOLA_THIRD_PARTY_NOTICES must point to THIRD-PARTY-NOTICES
 #endif
 
 [Setup]
@@ -41,6 +49,7 @@ UninstallDisplayIcon={app}\Carambola.exe
 CloseApplications=no
 RestartApplications=no
 SetupIconFile="{#AppIcon}"
+LicenseFile="{#AppLicense}"
 InfoAfterFile="{#AppReadme}"
 OutputBaseFilename=Carambola-Setup-{#AppVersion}
 Compression=lzma2/ultra64
@@ -64,6 +73,8 @@ Name: "desktopicon"; Description: "Create a desktop shortcut"; GroupDescription:
 [Files]
 Source: "{#AppExe}"; DestDir: "{app}"; DestName: "Carambola.exe"; Flags: ignoreversion
 Source: "{#AppReadme}"; DestDir: "{app}"; DestName: "README.txt"; Flags: ignoreversion
+Source: "{#AppLicense}"; DestDir: "{app}"; DestName: "LICENSE"; Flags: ignoreversion
+Source: "{#AppNotices}"; DestDir: "{app}"; DestName: "THIRD-PARTY-NOTICES"; Flags: ignoreversion
 
 [Icons]
 Name: "{userprograms}\Carambola"; Filename: "{app}\Carambola.exe"; WorkingDir: "{app}"; AppUserModelID: "io.carambola.desktop"

@@ -1,7 +1,10 @@
 use std::{env, fs, path::PathBuf};
 
 fn main() {
-    slint_build::compile("ui/overlay.slint").expect("compile transparent overlay prototype");
+    let slint_config = slint_build::CompilerConfiguration::new()
+        .with_debug_info(env::var("PROFILE").as_deref() != Ok("release"));
+    slint_build::compile_with_config("ui/overlay.slint", slint_config)
+        .expect("compile transparent overlay prototype");
 
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
         let out_dir = PathBuf::from(env::var_os("OUT_DIR").expect("Cargo sets OUT_DIR"));

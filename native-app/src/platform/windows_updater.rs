@@ -78,16 +78,36 @@ impl Drop for ProcessHandle {
 pub fn is_installed_copy() -> bool {
     std::env::current_exe()
         .ok()
-        .and_then(|path| {
-            path.parent()
-                .map(|directory| directory.join("unins000.exe"))
-        })
+        .is_some_and(|path| is_installed_copy_at(&path))
+}
+
+/// Detect whether an executable path belongs to an Inno Setup installation by
+/// checking for its companion `unins000.exe` in the same directory.
+pub fn is_installed_copy_at(exe_path: &Path) -> bool {
+    exe_path
+        .parent()
+        .map(|directory| directory.join("unins000.exe"))
         .is_some_and(|uninstaller| uninstaller.is_file())
 }
 
 pub fn check_for_updates(current_version: &str) -> Result<Option<UpdateOffer>, String> {
+    check_for_updates_with(current_version, || {
+        https_get(API_HOST, RELEASES_PATH, MAX_RELEASES_JSON_BYTES)
+    })
+}
+
+/// Testable update-check entry point accepting an injected release fetcher so
+/// update availability logic can be verified without network access or an
+/// installed copy.
+pub fn check_for_updates_with<F>(
+    current_version: &str,
+    fetch_releases: F,
+) -> Result<Option<UpdateOffer>, String>
+where
+    F: FnOnce() -> Result<Vec<u8>, String>,
+{
     log::info!("Checking GitHub for a compatible stable Carambola update");
-    let response = https_get(API_HOST, RELEASES_PATH, MAX_RELEASES_JSON_BYTES)?;
+    let response = fetch_releases()?;
     let releases = parse_releases_json(&response)?;
     let offer = compatible_update(current_version, &releases)?;
     if let Some(offer) = &offer {
@@ -433,5 +453,73 @@ fn show_error(message: &str) {
             w!("Carambola update"),
             MB_ICONERROR | MB_TASKMODAL,
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{check_for_updates_with, is_installed_copy_at};
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static NEXT_TEST_DIR: AtomicU64 = AtomicU64::new(0);
+
+    fn temp_install_dir(label: &str) -> std::path::PathBuf {
+        let id = NEXT_TEST_DIR.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!(
+            "carambola-updater-test-{label}-{}-{id}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn installed_copy_detection_requires_companion_uninstaller() {
+        let portable_dir = temp_install_dir("portable");
+        let portable_exe = portable_dir.join("Carambola.exe");
+        std::fs::write(&portable_exe, b"exe").unwrap();
+        assert!(!is_installed_copy_at(&portable_exe));
+
+        let uninstaller = portable_dir.join("unins000.exe");
+        std::fs::write(&uninstaller, b"uninstaller").unwrap();
+        assert!(is_installed_copy_at(&portable_exe));
+
+        let _ = std::fs::remove_dir_all(&portable_dir);
+    }
+
+    #[test]
+    fn installed_copy_detection_rejects_uninstaller_directory() {
+        let dir = temp_install_dir("dir-unins");
+        let exe = dir.join("Carambola.exe");
+        std::fs::write(&exe, b"exe").unwrap();
+        std::fs::create_dir_all(dir.join("unins000.exe")).unwrap();
+        assert!(!is_installed_copy_at(&exe));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn update_check_with_injected_fetcher_resolves_compatible_offer() {
+        let json = br#"[
+            {
+                "tag_name": "v1.3",
+                "draft": false,
+                "prerelease": false,
+                "assets": [
+                    { "name": "Carambola.exe", "browser_download_url": "https://github.com/ahmetfsyn/carambola/releases/download/v1.3/Carambola.exe" },
+                    { "name": "Carambola-1.3-Windows-x64.zip", "browser_download_url": "https://github.com/ahmetfsyn/carambola/releases/download/v1.3/Carambola-1.3-Windows-x64.zip" },
+                    { "name": "Carambola-Setup-1.3.exe", "browser_download_url": "https://github.com/ahmetfsyn/carambola/releases/download/v1.3/Carambola-Setup-1.3.exe" },
+                    { "name": "SHA256SUMS.txt", "browser_download_url": "https://github.com/ahmetfsyn/carambola/releases/download/v1.3/SHA256SUMS.txt" }
+                ]
+            }
+        ]"#;
+        let offer = check_for_updates_with("1.2.0", || Ok(json.to_vec()))
+            .unwrap()
+            .expect("v1.3 must be offered for 1.2.0");
+        assert_eq!(offer.tag, "v1.3");
+        assert_eq!(offer.installer_name, "Carambola-Setup-1.3.exe");
+
+        let up_to_date = check_for_updates_with("1.3.0", || Ok(json.to_vec())).unwrap();
+        assert!(up_to_date.is_none());
     }
 }

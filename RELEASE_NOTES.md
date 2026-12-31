@@ -13,19 +13,25 @@ application for Windows 10/11 x64.
 
 ## Included
 
-- Monitor-under-pointer capture with a movable and resizable selection.
+- Monitor-under-pointer capture with a movable and resizable selection,
+  including middle-mouse selection panning.
 - Pen, arrow, rectangle, triangle, ellipse, text, and mosaic annotations, with
+  `Ctrl+Left` annotation moving, compact text editing, and `Ctrl+Z` / `Ctrl+Y`
   undo and redo for annotation edits.
-- Clipboard copy, PNG save, background Windows OCR, tray controls, and a
-  configurable global capture shortcut.
+- Clipboard copy, PNG save, background Windows OCR, tray controls, About
+  dialog with Slint Royalty-Free 2.0 attribution, and a configurable global
+  capture shortcut.
 - Per-user `Carambola-Setup-1.2.exe` installer with Apps & Features
-  registration, Start Menu shortcuts, and an optional desktop shortcut.
+  registration, Start Menu shortcuts, an optional desktop shortcut, `LICENSE`,
+  and `THIRD-PARTY-NOTICES`.
 - Standalone `Carambola.exe` and `Carambola-1.2-Windows-x64.zip` containing
-  `Carambola.exe` and `README.txt`.
+  `Carambola.exe`, `README.txt`, `LICENSE`, and `THIRD-PARTY-NOTICES`.
 - Upgrades and uninstall retain settings and diagnostics under
   `%APPDATA%\Carambola`; close the app before upgrading or uninstalling.
 - Windows file and product metadata use the name Carambola and public version
   `1.2`.
+- PolyForm Noncommercial License 1.0.0, third-party notices, and Slint
+  Royalty-Free 2.0 attribution.
 
 ## Requirements and limitations
 
@@ -34,5 +40,6 @@ application for Windows 10/11 x64.
 - Updates are manual and available only in installed copies. Portable copies
   must be updated by replacing their files with the new portable download.
 - macOS and Linux are not supported release targets.
-- The repository has no top-level project license file.
+- Carambola is source-available under the PolyForm Noncommercial License 1.0.0.
+  See `LICENSE` and `THIRD-PARTY-NOTICES` in the release archive.
 - Interactive physical Windows regression checks have not been completed.

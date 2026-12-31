@@ -15,6 +15,11 @@ pub fn initialize_notification_registration() -> Result<(), String> {
 }
 
 #[cfg(target_os = "windows")]
+pub fn shutdown_notification_worker() {
+    windows_notifications::shutdown_notification_worker();
+}
+
+#[cfg(target_os = "windows")]
 pub fn notification_center_entry_count() -> Result<u32, String> {
     windows_notifications::notification_center_entry_count()
 }

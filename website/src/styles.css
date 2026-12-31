@@ -2289,3 +2289,33 @@ body {
     background: var(--primary);
     color: #041a20;
 }
+
+.download-heading > .license-statement {
+    max-width: 560px;
+    margin: 22px 0 0;
+    color: #d7f4f7;
+    font-size: 10px;
+    line-height: 1.65;
+}
+
+.slint-attribution {
+    display: inline-flex;
+    margin-top: 18px;
+    border-radius: 4px;
+}
+
+.slint-attribution img {
+    display: block;
+    width: 208px;
+    height: auto;
+}
+
+.site-footer .footer-meta a {
+    color: inherit;
+    text-decoration: underline;
+    text-underline-offset: 2px;
+}
+
+.site-footer .footer-meta a:hover {
+    color: var(--primary-hover);
+}

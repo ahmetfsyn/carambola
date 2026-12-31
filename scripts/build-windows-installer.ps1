@@ -17,6 +17,8 @@ $metadataModule = Join-Path $nativeAppRoot 'tools/ReleaseMetadata.psm1'
 $issPath = Join-Path $repositoryRoot 'installer/windows/carambola.iss'
 $iconPath = Join-Path $nativeAppRoot 'assets/carambola.ico'
 $installReadmePath = Join-Path $repositoryRoot 'installer/windows/INSTALLATION.txt'
+$licensePath = Join-Path $repositoryRoot 'LICENSE'
+$noticesPath = Join-Path $repositoryRoot 'THIRD-PARTY-NOTICES'
 
 function Resolve-IsccPath {
     param([string]$RequestedPath)
@@ -91,7 +93,7 @@ if ($Version) {
 }
 
 if (!(Test-Path -LiteralPath $issPath -PathType Leaf)) { throw "Inno Setup script not found: $issPath" }
-foreach ($requiredFile in @($iconPath, $installReadmePath)) {
+foreach ($requiredFile in @($iconPath, $installReadmePath, $licensePath, $noticesPath)) {
     if (!(Test-Path -LiteralPath $requiredFile -PathType Leaf)) { throw "Installer support file not found: $requiredFile" }
 }
 
@@ -175,6 +177,8 @@ $environmentValues = @{
     CARAMBOLA_EXE = $builtExe
     CARAMBOLA_ICON = (Resolve-Path -LiteralPath $iconPath).Path
     CARAMBOLA_INSTALL_README = (Resolve-Path -LiteralPath $installReadmePath).Path
+    CARAMBOLA_LICENSE = (Resolve-Path -LiteralPath $licensePath).Path
+    CARAMBOLA_THIRD_PARTY_NOTICES = (Resolve-Path -LiteralPath $noticesPath).Path
 }
 $oldEnvironmentValues = @{}
 foreach ($name in $environmentValues.Keys) {

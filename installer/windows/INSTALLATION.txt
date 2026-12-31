@@ -7,3 +7,11 @@ uninstaller do not terminate the app automatically.
 User settings and diagnostics under %APPDATA%\Carambola are retained during
 upgrades and uninstall. Remove that folder yourself only if you also want to
 delete your Carambola user data.
+
+Carambola is source-available software distributed under the PolyForm
+Noncommercial License 1.0.0. See LICENSE and THIRD-PARTY-NOTICES in the
+installation folder for license terms and third-party notices.
+
+This installed copy supports Settings -> Check updates. Debug and portable
+builds hide that control because they cannot be replaced by the installer
+updater.
