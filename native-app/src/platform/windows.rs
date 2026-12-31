@@ -1,10 +1,18 @@
 //! Windows DPI process initialization. This must run before Slint creates Winit windows.
 
+use std::collections::HashMap;
+use std::sync::{Mutex, OnceLock};
+
 use windows::Win32::UI::HiDpi::{
     SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
 };
 
 use crate::core::frame::CapturedFrame;
+
+fn reveal_states() -> &'static Mutex<HashMap<isize, bool>> {
+    static REVEAL_STATES: OnceLock<Mutex<HashMap<isize, bool>>> = OnceLock::new();
+    REVEAL_STATES.get_or_init(|| Mutex::new(HashMap::new()))
+}
 
 /// Keep one tray and global hotkey owner per interactive Windows session.
 pub struct SingleInstanceGuard(windows::Win32::Foundation::HANDLE);
@@ -112,29 +120,29 @@ pub fn resolve_hotkey_for_foreground_layout(
     Ok(resolved)
 }
 
-/// Resolve the Settings HWND directly from Slint so a similarly titled window
+/// Resolve the app HWND directly from Slint so a similarly titled window
 /// in another process cannot receive window operations.
-fn settings_hwnd(window: &slint::Window) -> Result<windows::Win32::Foundation::HWND, String> {
+fn app_window_hwnd(window: &slint::Window) -> Result<windows::Win32::Foundation::HWND, String> {
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
     use windows::Win32::{Foundation::HWND, UI::WindowsAndMessaging::GetWindowThreadProcessId};
 
     let handle = window.window_handle();
     let raw = handle
         .window_handle()
-        .map_err(|error| format!("Settings HWND is not ready: {error}"))?;
+        .map_err(|error| format!("Window HWND is not ready: {error}"))?;
     let RawWindowHandle::Win32(raw) = raw.as_raw() else {
-        return Err("Settings has no Windows HWND".into());
+        return Err("Window has no Windows HWND".into());
     };
     let hwnd = HWND(raw.hwnd.get() as *mut _);
     let mut pid = 0;
     unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) };
     if pid != std::process::id() {
-        return Err("Settings HWND does not belong to Carambola".into());
+        return Err("Window HWND does not belong to Carambola".into());
     }
     Ok(hwnd)
 }
 
-fn settings_icon_handles() -> Result<(isize, isize), String> {
+fn window_icon_handles() -> Result<(isize, isize), String> {
     use std::sync::OnceLock;
     use windows::Win32::UI::WindowsAndMessaging::DestroyIcon;
     static ICONS: OnceLock<Result<(isize, isize), String>> = OnceLock::new();
@@ -153,7 +161,7 @@ fn settings_icon_handles() -> Result<(isize, isize), String> {
         .clone()
 }
 
-unsafe extern "system" fn settings_background_proc(
+unsafe extern "system" fn window_background_proc(
     hwnd: windows::Win32::Foundation::HWND,
     message: u32,
     wparam: windows::Win32::Foundation::WPARAM,
@@ -168,8 +176,22 @@ unsafe extern "system" fn settings_background_proc(
         },
         UI::{
             Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass},
-            WindowsAndMessaging::{GetClientRect, WM_ERASEBKGND, WM_NCDESTROY, WM_PAINT},
+            WindowsAndMessaging::{
+                GetClientRect, GetWindowLongPtrW, SetLayeredWindowAttributes, SetWindowLongPtrW,
+                GWL_EXSTYLE, LWA_ALPHA, WM_ERASEBKGND, WM_NCDESTROY, WM_PAINT, WM_SHOWWINDOW,
+                WS_EX_LAYERED,
+            },
         },
+    };
+    let set_layered_alpha = |alpha: u8| {
+        let ex_style = unsafe { GetWindowLongPtrW(hwnd, GWL_EXSTYLE) };
+        let layered_style = ex_style | WS_EX_LAYERED.0 as isize;
+        unsafe {
+            if layered_style != ex_style {
+                SetWindowLongPtrW(hwnd, GWL_EXSTYLE, layered_style);
+            }
+            let _ = SetLayeredWindowAttributes(hwnd, COLORREF(0), alpha, LWA_ALPHA);
+        }
     };
     let paint_background = |dc: HDC| {
         let mut rect = RECT::default();
@@ -188,27 +210,61 @@ unsafe extern "system" fn settings_background_proc(
         let dc = GetDC(Some(hwnd));
         let _ = paint_background(dc);
         let _ = ReleaseDC(Some(hwnd), dc);
-        let _ = SetWindowSubclass(hwnd, Some(settings_background_proc), subclass_id, 1);
+        let _ = SetWindowSubclass(hwnd, Some(window_background_proc), subclass_id, 1);
     }
     if message == WM_NCDESTROY {
-        let _ = RemoveWindowSubclass(hwnd, Some(settings_background_proc), subclass_id);
+        reveal_states().lock().unwrap().remove(&(hwnd.0 as isize));
+        let _ = RemoveWindowSubclass(hwnd, Some(window_background_proc), subclass_id);
+    }
+    if message == WM_SHOWWINDOW && wparam.0 != 0 {
+        let pending = reveal_states()
+            .lock()
+            .unwrap()
+            .get(&(hwnd.0 as isize))
+            .copied()
+            .unwrap_or(false);
+        if pending {
+            set_layered_alpha(0);
+        }
     }
     DefSubclassProc(hwnd, message, wparam, lparam)
 }
 
-/// Give the hidden Settings HWND the same dark initial client/title background
+/// Give a hidden Carambola HWND the same dark initial client/title background
 /// as its Slint component before Windows makes it visible.
-pub fn prepare_settings_window(window: &slint::Window) -> Result<(), String> {
+pub fn prepare_window_background(window: &slint::Window) -> Result<(), String> {
     use windows::Win32::{
         Foundation::COLORREF,
-        Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_CAPTION_COLOR},
+        Graphics::Dwm::{
+            DwmEnableBlurBehindWindow, DwmSetWindowAttribute, DWMWA_CAPTION_COLOR, DWM_BB_ENABLE,
+            DWM_BLURBEHIND,
+        },
         UI::{
             Shell::SetWindowSubclass,
-            WindowsAndMessaging::{SendMessageW, ICON_BIG, ICON_SMALL, ICON_SMALL2, WM_SETICON},
+            WindowsAndMessaging::{
+                IsWindowVisible, SendMessageW, ICON_BIG, ICON_SMALL, ICON_SMALL2, WM_SETICON,
+            },
         },
     };
-    let hwnd = settings_hwnd(window)?;
-    let (small_icon, big_icon) = settings_icon_handles()?;
+    let hwnd = app_window_hwnd(window)?;
+    let (small_icon, big_icon) = window_icon_handles()?;
+    let window_visible = unsafe { IsWindowVisible(hwnd) }.as_bool();
+    reveal_states()
+        .lock()
+        .unwrap()
+        .insert(hwnd.0 as isize, !window_visible);
+    // Slint's winit backend creates every Windows window with DWM blur-behind
+    // enabled so the transparent overlay can work. Settings and About are
+    // opaque; leaving blur enabled lets DWM composite the desktop through the
+    // client area until the first opaque Slint frame arrives.
+    let opaque = DWM_BLURBEHIND {
+        dwFlags: DWM_BB_ENABLE,
+        fEnable: false.into(),
+        ..Default::default()
+    };
+    if let Err(error) = unsafe { DwmEnableBlurBehindWindow(hwnd, &opaque) } {
+        log::warn!("Could not disable transparent composition for the window: {error}");
+    }
     unsafe {
         SendMessageW(
             hwnd,
@@ -229,12 +285,16 @@ pub fn prepare_settings_window(window: &slint::Window) -> Result<(), String> {
             Some(windows::Win32::Foundation::LPARAM(big_icon)),
         );
     }
-    if !unsafe { SetWindowSubclass(hwnd, Some(settings_background_proc), 1, 0) }.as_bool() {
+    if !unsafe { SetWindowSubclass(hwnd, Some(window_background_proc), 1, 0) }.as_bool() {
         return Err(format!(
-            "Could not set the initial Settings background (Windows error {})",
+            "Could not set the initial window background (Windows error {})",
             unsafe { windows::Win32::Foundation::GetLastError().0 }
         ));
     }
+    log::info!(
+        "Prepared dark native window background before show; deferred_reveal={}",
+        !window_visible
+    );
     let color = COLORREF(0x0020_120B);
     if let Err(error) = unsafe {
         DwmSetWindowAttribute(
@@ -244,23 +304,104 @@ pub fn prepare_settings_window(window: &slint::Window) -> Result<(), String> {
             std::mem::size_of_val(&color) as u32,
         )
     } {
-        log::warn!("Could not set the Settings title background: {error}");
+        log::warn!("Could not set the window title background: {error}");
     }
     Ok(())
 }
 
-pub fn activate_settings_window(window: &slint::Window) -> Result<(), String> {
+fn window_content_ready(hwnd: windows::Win32::Foundation::HWND) -> bool {
+    use windows::Win32::{
+        Foundation::RECT,
+        Graphics::Gdi::{GetDC, GetPixel, ReleaseDC},
+        UI::WindowsAndMessaging::GetClientRect,
+    };
+    let mut rect = RECT::default();
+    if unsafe { GetClientRect(hwnd, &mut rect) }.is_err() {
+        return false;
+    }
+    let width = rect.right - rect.left;
+    let height = rect.bottom - rect.top;
+    if width <= 8 || height <= 8 {
+        return false;
+    }
+    let dc = unsafe { GetDC(Some(hwnd)) };
+    if dc.0.is_null() {
+        return false;
+    }
+    let background = unsafe { GetPixel(dc, 4, 4) };
+    let points = [
+        (width / 2, height / 2),
+        (width / 4, height / 4),
+        (3 * width / 4, height / 4),
+        (width / 4, 3 * height / 4),
+        (3 * width / 4, 3 * height / 4),
+        (width / 2, height / 4),
+        (width / 2, 3 * height / 4),
+        (width / 4, height / 2),
+        (3 * width / 4, height / 2),
+    ];
+    let ready = points.iter().any(|&(x, y)| {
+        let pixel = unsafe { GetPixel(dc, x, y) };
+        pixel.0 != u32::MAX && pixel != background
+    });
+    let _ = unsafe { ReleaseDC(Some(hwnd), dc) };
+    ready
+}
+
+/// Reveal a Settings/About window once the Slint event loop has presented a
+/// mapped frame with content. The window stays layered with alpha 0 from
+/// WM_SHOWWINDOW until the window DC no longer contains only the background.
+pub fn reveal_window_if_ready(window: &slint::Window) -> Result<bool, String> {
+    use windows::Win32::{
+        Foundation::COLORREF,
+        Graphics::Dwm::DwmFlush,
+        UI::WindowsAndMessaging::{
+            GetWindowLongPtrW, IsWindowVisible, SetLayeredWindowAttributes, SetWindowLongPtrW,
+            GWL_EXSTYLE, LWA_ALPHA, WS_EX_LAYERED,
+        },
+    };
+    let hwnd = app_window_hwnd(window)?;
+    let pending = *reveal_states()
+        .lock()
+        .unwrap()
+        .get(&(hwnd.0 as isize))
+        .unwrap_or(&false);
+    if !pending {
+        return Ok(true);
+    }
+    if !unsafe { IsWindowVisible(hwnd) }.as_bool() {
+        reveal_states().lock().unwrap().remove(&(hwnd.0 as isize));
+        return Ok(true);
+    }
+    if !window_content_ready(hwnd) {
+        return Ok(false);
+    }
+    let _ = unsafe { DwmFlush() };
+    reveal_states().lock().unwrap().remove(&(hwnd.0 as isize));
+    let ex_style = unsafe { GetWindowLongPtrW(hwnd, GWL_EXSTYLE) };
+    let layered_style = ex_style | WS_EX_LAYERED.0 as isize;
+    unsafe {
+        if layered_style != ex_style {
+            SetWindowLongPtrW(hwnd, GWL_EXSTYLE, layered_style);
+        }
+        let _ = SetLayeredWindowAttributes(hwnd, COLORREF(0), 255, LWA_ALPHA);
+    }
+    log::info!("Revealed window after first rendered frame");
+    Ok(true)
+}
+
+pub fn activate_window(window: &slint::Window) -> Result<(), String> {
     use windows::Win32::UI::WindowsAndMessaging::{
         BringWindowToTop, IsIconic, SetForegroundWindow, ShowWindow, SW_RESTORE,
     };
-    let hwnd = settings_hwnd(window)?;
+    let hwnd = app_window_hwnd(window)?;
     if unsafe { IsIconic(hwnd) }.as_bool() {
         let _ = unsafe { ShowWindow(hwnd, SW_RESTORE) };
     }
     unsafe { BringWindowToTop(hwnd) }
-        .map_err(|error| format!("Could not raise Settings: {error}"))?;
+        .map_err(|error| format!("Could not raise window: {error}"))?;
     if !unsafe { SetForegroundWindow(hwnd) }.as_bool() {
-        return Err("Windows did not allow Settings to take foreground focus".into());
+        return Err("Windows did not allow the window to take foreground focus".into());
     }
     Ok(())
 }
@@ -296,7 +437,7 @@ pub fn save_png_dialog(
         },
     };
 
-    let owner = find_app_window(w!("Carambola screenshot selection"))?;
+    let owner = find_app_window(w!("Carambola"))?;
     crate::platform::window_diagnostics::trace_native_operation("save_png_dialog.before", owner);
     let mut file_name = "Carambola Screenshot.png"
         .encode_utf16()
@@ -1014,7 +1155,7 @@ pub fn activate_overlay() -> Result<(), String> {
     };
 
     let window: HWND = unsafe {
-        FindWindowW(None, w!("Carambola screenshot selection"))
+        FindWindowW(None, w!("Carambola"))
             .map_err(|error| format!("Could not locate the selection overlay window: {error}"))?
     };
     let mut process_id = 0u32;

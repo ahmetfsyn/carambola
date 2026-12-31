@@ -10,11 +10,17 @@ mod overlay_ui {
 use core::{
     annotation_render,
     annotations::{
-        Annotation, AnnotationEditor, AnnotationSizeLevel, AnnotationTool, ImagePoint, StrokeColor,
-        TextAlignment, TextAnnotationDraft, ViewportToImage,
+        Annotation, AnnotationEditor, AnnotationGeometry, AnnotationSizeLevel, AnnotationTool,
+        ImagePoint, StrokeColor, TextAlignment, TextAnnotationDraft, ViewportToImage,
     },
     frame::{CapturedFrame, PixelRect},
     geometry::{FrameViewport, LogicalViewport, ViewportToFrame},
+    interaction::{
+        clamp_text_editor_origin, image_hit_tolerance, resolve_pointer_down,
+        should_show_movable_cursor, text_editor_panel_height, text_editor_visual_line_count,
+        ActivePointerDrag, HoverCursorContext, PointerButton, PointerDownContext,
+        PointerDownDecision, PointerModifiers, ANNOTATION_HIT_TOLERANCE_LOGICAL_PX,
+    },
     lifecycle::{
         export_notification, overlay_close_policy, overlay_shortcut, AppAction, ClosePolicy,
         ExportKind, OverlayShortcut, TrayCommand,
@@ -22,10 +28,10 @@ use core::{
     ocr::{complete as complete_ocr, normalize_result, OcrCompletion},
     selection::{hit_test_selection, GestureKind, LogicalRect, SelectionGeometry, SelectionHit},
     session::CaptureSession,
-    settings::{self, AppSettings},
+    settings::{self, AppSettings, StartupRegistrar},
 };
-use overlay_ui::{OverlayPrototype, SettingsPrototype};
-use slint::private_unstable_api::re_exports::PointerEventKind;
+use overlay_ui::{AboutPrototype, OverlayPrototype, SettingsPrototype};
+use slint::private_unstable_api::re_exports::{PointerEventButton, PointerEventKind};
 use slint::winit_030::{winit, EventResult, WinitWindowAccessor};
 use slint::{ComponentHandle, Image, Rgba8Pixel, SharedPixelBuffer};
 use std::{
@@ -105,6 +111,9 @@ fn schedule_capture_close(
         return Ok(());
     }
     state.cancel_ocr_operation();
+    *state.active_drag.lock().expect("active pointer drag lock") = None;
+    overlay.set_active_drag_cursor(false);
+    overlay.set_hover_movable_annotation(false);
     overlay.set_overlay_closing(true);
     // Leave the captured desktop image visible while the controls fade away.
     // A black cover would otherwise become a full-screen black frame just
@@ -138,6 +147,8 @@ fn schedule_capture_close(
             overlay.set_text_entry_line_count(1);
             overlay.set_captured_image(Image::default());
             overlay.set_control_held(false);
+            overlay.set_hover_movable_annotation(false);
+            overlay.set_active_drag_cursor(false);
             overlay.set_overlay_closing(false);
             trace_overlay_state(&overlay, "capture.fade_out.complete.hidden");
         }
@@ -146,6 +157,8 @@ fn schedule_capture_close(
         *state.bounds.lock().expect("selection bounds lock") = None;
         *state.geometry.lock().expect("selection geometry lock") = SelectionGeometry::default();
         *state.active_kind.lock().expect("active gesture lock") = None;
+        *state.active_drag.lock().expect("active pointer drag lock") = None;
+        *state.last_pointer.lock().expect("last pointer lock") = None;
         *state.viewport.lock().expect("frame viewport lock") = None;
         *state.editor.lock().expect("annotation editor lock") = None;
         state.clear_text_interaction();
@@ -525,6 +538,8 @@ struct SelectionState {
     bounds: Arc<Mutex<Option<LogicalRect>>>,
     geometry: Arc<Mutex<SelectionGeometry>>,
     active_kind: Arc<Mutex<Option<GestureKind>>>,
+    active_drag: Arc<Mutex<Option<ActivePointerDrag>>>,
+    last_pointer: Arc<Mutex<Option<(f64, f64)>>>,
     viewport: Arc<Mutex<Option<FrameViewport>>>,
     editor: Arc<Mutex<Option<AnnotationEditor>>>,
     text_position: Arc<Mutex<Option<ImagePoint>>>,
@@ -539,8 +554,6 @@ struct SelectionState {
 const TOOLBAR_DESIGN_WIDTH: f64 = 466.0;
 const TOOLBAR_DESIGN_HEIGHT: f64 = 38.0;
 const TOOLBAR_GAP: f64 = 8.0;
-const TEXT_EDITOR_WIDTH: f64 = 360.0;
-const TEXT_EDITOR_HEIGHT: f64 = 208.0;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct ToolbarLayout {
@@ -575,6 +588,8 @@ impl SelectionState {
             bounds: Arc::new(Mutex::new(None)),
             geometry: Arc::new(Mutex::new(SelectionGeometry::default())),
             active_kind: Arc::new(Mutex::new(None)),
+            active_drag: Arc::new(Mutex::new(None)),
+            last_pointer: Arc::new(Mutex::new(None)),
             viewport: Arc::new(Mutex::new(None)),
             editor: Arc::new(Mutex::new(None)),
             text_position: Arc::new(Mutex::new(None)),
@@ -619,28 +634,54 @@ fn show_text_editor(
     viewport_width: f64,
     viewport_height: f64,
 ) {
+    let line_count = text_editor_visual_line_count(&draft.text);
+    let panel_height = text_editor_panel_height(line_count, false, false);
+    let (clamped_x, clamped_y) =
+        clamp_text_editor_origin(x, y, viewport_width, viewport_height, panel_height);
     overlay.set_text_entry_value(draft.text.clone().into());
-    overlay.set_text_entry_line_count(text_editor_visual_line_count(&draft.text));
+    overlay.set_text_entry_line_count(line_count);
     overlay.set_annotation_size(
         AnnotationSizeLevel::closest_for(AnnotationTool::Text, draft.text_style.font_size).as_ui(),
     );
     overlay.set_annotation_color_index(draft.color.palette_index());
     overlay.set_color_palette_open(false);
+    overlay.set_size_menu_open(false);
     overlay.set_text_bold(draft.text_style.bold);
     overlay.set_text_italic(draft.text_style.italic);
     overlay.set_text_alignment(text_alignment_index(draft.text_style.alignment));
     overlay.set_text_entry_existing(draft.annotation_id.is_some());
     overlay.set_text_entry_awaiting_position(false);
     overlay.set_text_entry_message("".into());
-    overlay.set_text_entry_x(
-        x.max(0.0)
-            .min((viewport_width - TEXT_EDITOR_WIDTH).max(0.0)) as f32,
-    );
-    overlay.set_text_entry_y(
-        y.max(0.0)
-            .min((viewport_height - TEXT_EDITOR_HEIGHT).max(0.0)) as f32,
-    );
+    overlay.set_text_entry_x(clamped_x as f32);
+    overlay.set_text_entry_y(clamped_y as f32);
+    overlay.set_hover_movable_annotation(false);
+    overlay.set_active_drag_cursor(false);
     overlay.set_text_entry_visible(true);
+    schedule_text_entry_focus(overlay);
+}
+
+fn schedule_text_entry_focus(overlay: &OverlayPrototype) {
+    let weak_overlay = overlay.as_weak();
+    slint::Timer::single_shot(std::time::Duration::ZERO, move || {
+        let Some(overlay) = weak_overlay.upgrade() else {
+            return;
+        };
+        if !should_focus_text_entry(
+            overlay.get_text_entry_visible(),
+            overlay.get_text_entry_awaiting_position(),
+        ) {
+            return;
+        }
+
+        overlay.invoke_request_text_entry_focus();
+        if !overlay.get_text_entry_input_focused() {
+            log::warn!("Text editor is visible but did not obtain keyboard focus");
+        }
+    });
+}
+
+fn should_focus_text_entry(visible: bool, awaiting_position: bool) -> bool {
+    visible && !awaiting_position
 }
 
 fn sync_annotation_controls(overlay: &OverlayPrototype, editor: &AnnotationEditor) {
@@ -648,32 +689,120 @@ fn sync_annotation_controls(overlay: &OverlayPrototype, editor: &AnnotationEdito
     overlay.set_annotation_color_index(editor.active_color().palette_index());
 }
 
-fn text_editor_visual_line_count(text: &str) -> i32 {
-    let lines = text
-        .split('\n')
-        .map(|line| {
-            line.chars()
-                .filter(|character| *character != '\r')
-                .count()
-                .div_ceil(42)
-                .max(1)
-        })
-        .sum::<usize>();
-    lines.clamp(1, 6) as i32
+fn map_pointer_button(button: PointerEventButton) -> PointerButton {
+    match button {
+        PointerEventButton::Left => PointerButton::Left,
+        PointerEventButton::Middle => PointerButton::Middle,
+        _ => PointerButton::Other,
+    }
 }
 
-fn crop_move_modifier(control: bool, meta: bool) -> bool {
-    #[cfg(target_os = "macos")]
+fn hit_test_annotations_at_logical(
+    state: &SelectionState,
+    x: f64,
+    y: f64,
+) -> (Option<u64>, Option<u64>) {
+    let bounds = *state.bounds.lock().expect("selection bounds lock");
+    let Some(bounds) = bounds else {
+        return (None, None);
+    };
+    let margin = ANNOTATION_HIT_TOLERANCE_LOGICAL_PX;
+    if x < bounds.x - margin
+        || x > bounds.x + bounds.width + margin
+        || y < bounds.y - margin
+        || y > bounds.y + bounds.height + margin
     {
-        // Slint maps the physical Control key to `meta` on macOS because
-        // Command is exposed as `control` for conventional shortcuts.
-        let _ = control;
-        meta
+        return (None, None);
     }
-    #[cfg(not(target_os = "macos"))]
+    let (point, tol_px) = {
+        let crop_guard = state.crop.lock().expect("selected crop lock");
+        let Some(crop) = crop_guard.as_ref() else {
+            return (None, None);
+        };
+        let Ok(Some(point)) = annotation_point(x, y, bounds, crop) else {
+            return (None, None);
+        };
+        let tol_px = image_hit_tolerance(
+            ANNOTATION_HIT_TOLERANCE_LOGICAL_PX,
+            bounds.width,
+            bounds.height,
+            crop.width(),
+            crop.height(),
+        );
+        (point, tol_px)
+    };
+    let guard = state.editor.lock().expect("annotation editor lock");
+    let Some(editor) = guard.as_ref() else {
+        return (None, None);
+    };
+    (
+        editor.annotation_at(point, tol_px),
+        editor.text_annotation_at_with_tolerance(point, tol_px),
+    )
+}
+
+fn update_hover_cursor(
+    overlay: &OverlayPrototype,
+    state: &SelectionState,
+    x: f64,
+    y: f64,
+    modifiers: PointerModifiers,
+) {
+    let active_tool = state
+        .editor
+        .lock()
+        .expect("annotation editor lock")
+        .as_ref()
+        .map(AnnotationEditor::active_tool)
+        .unwrap_or_default();
+    let toolbar_hit = toolbar_contains(overlay, x, y);
+    let text_editor_open = state
+        .text_position
+        .lock()
+        .expect("text position lock")
+        .is_some()
+        || overlay.get_text_entry_visible();
+    let (hit_annotation_id, hit_text_id) =
+        if overlay.get_annotation_mode() && !toolbar_hit && !text_editor_open {
+            hit_test_annotations_at_logical(state, x, y)
+        } else {
+            (None, None)
+        };
+    let movable = should_show_movable_cursor(HoverCursorContext {
+        annotation_mode: overlay.get_annotation_mode(),
+        closing: state.closing.load(Ordering::Acquire),
+        export_busy: overlay.get_export_busy(),
+        confirm_dialog_visible: overlay.get_confirm_selection_action_visible(),
+        text_editor_open,
+        toolbar_hit,
+        modifiers,
+        active_tool,
+        hit_annotation_id,
+        hit_text_id,
+    });
+    if overlay.get_hover_movable_annotation() != movable {
+        overlay.set_hover_movable_annotation(movable);
+    }
+}
+
+fn refresh_hover_cursor_from_last_pointer(
+    overlay: &OverlayPrototype,
+    state: &SelectionState,
+    modifiers: PointerModifiers,
+) {
+    if state
+        .active_drag
+        .lock()
+        .expect("active pointer drag lock")
+        .is_some()
     {
-        let _ = meta;
-        control
+        return;
+    }
+    let last = *state.last_pointer.lock().expect("last pointer lock");
+    if let Some((x, y)) = last {
+        update_hover_cursor(overlay, state, x, y, modifiers);
+    } else if overlay.get_hover_movable_annotation() {
+        overlay.set_hover_movable_annotation(false);
     }
 }
 
@@ -1016,6 +1145,8 @@ fn reset_to_new_selection(
     *state.geometry.lock().expect("selection geometry lock") =
         SelectionGeometry::new(None, transform)?;
     *state.active_kind.lock().expect("active gesture lock") = None;
+    *state.active_drag.lock().expect("active pointer drag lock") = None;
+    overlay.set_toolbar_resize_active(false);
     *state.crop.lock().expect("selected crop lock") = None;
     *state.bounds.lock().expect("selection bounds lock") = None;
     state.clear_text_interaction();
@@ -1026,6 +1157,8 @@ fn reset_to_new_selection(
     cancel_toolbar_drag(overlay, state);
     overlay.set_toolbar_manual_position(false);
     overlay.set_annotation_mode(false);
+    overlay.set_hover_movable_annotation(false);
+    overlay.set_active_drag_cursor(false);
     overlay.set_confirm_selection_action_visible(false);
     overlay.set_annotation_image(Image::default());
     overlay.set_text_entry_visible(false);
@@ -1039,9 +1172,36 @@ fn reset_to_new_selection(
     Ok(())
 }
 
+fn toolbar_hidden_for_gesture(kind: GestureKind) -> bool {
+    matches!(kind, GestureKind::Resize(_))
+}
+
 fn begin_selection_gesture(
     overlay: &OverlayPrototype,
     state: &SelectionState,
+    x: f64,
+    y: f64,
+    width: f64,
+    height: f64,
+) -> Result<bool, &'static str> {
+    begin_selection_gesture_with_kind(overlay, state, None, x, y, width, height)
+}
+
+fn begin_selection_move_gesture(
+    overlay: &OverlayPrototype,
+    state: &SelectionState,
+    x: f64,
+    y: f64,
+    width: f64,
+    height: f64,
+) -> Result<bool, &'static str> {
+    begin_selection_gesture_with_kind(overlay, state, Some(GestureKind::Move), x, y, width, height)
+}
+
+fn begin_selection_gesture_with_kind(
+    overlay: &OverlayPrototype,
+    state: &SelectionState,
+    forced_kind: Option<GestureKind>,
     x: f64,
     y: f64,
     width: f64,
@@ -1069,7 +1229,12 @@ fn begin_selection_gesture(
         .lock()
         .expect("selection geometry lock")
         .committed();
-    let kind = if let Some(rect) = committed {
+    let kind = if let Some(forced) = forced_kind {
+        if committed.is_none() && forced != GestureKind::Create {
+            return Ok(false);
+        }
+        forced
+    } else if let Some(rect) = committed {
         match hit_test_selection(rect, x, y, 5.0, transform)? {
             SelectionHit::Outside => GestureKind::Create,
             SelectionHit::Move => GestureKind::Move,
@@ -1095,9 +1260,43 @@ fn begin_selection_gesture(
         .expect("selection geometry lock")
         .begin(kind, x, y, transform)?;
     *state.active_kind.lock().expect("active gesture lock") = Some(kind);
-    // The committed annotation image belongs to the old crop. The frozen
-    // capture beneath it tracks the live geometry until a new crop is committed.
-    overlay.set_annotation_image(Image::default());
+    if toolbar_hidden_for_gesture(kind) {
+        overlay.set_toolbar_resize_active(true);
+    }
+    // When moving the crop, its dimensions stay unchanged so transparent vector
+    // and text annotations can glide over the live captured background without
+    // per-frame re-rasterization. Mosaic depends on the underlying pixels, so
+    // fall back to clearing the layer until the move commits.
+    let moving_transparent_layer = if kind == GestureKind::Move {
+        let crop_dims = state
+            .crop
+            .lock()
+            .expect("selected crop lock")
+            .as_ref()
+            .map(|crop| (crop.width(), crop.height()));
+        let annotations = state
+            .editor
+            .lock()
+            .expect("annotation editor lock")
+            .as_ref()
+            .map(|editor| editor.document().annotations().to_vec());
+        match (crop_dims, annotations) {
+            (Some((crop_w, crop_h)), Some(annotations))
+                if !annotations.is_empty()
+                    && !annotations
+                        .iter()
+                        .any(|a| matches!(a.geometry, AnnotationGeometry::Mosaic { .. })) =>
+            {
+                annotation_render::render(&annotations, crop_w, crop_h)
+                    .ok()
+                    .map(|layer| image_from_rgba(layer.pixels(), layer.width(), layer.height()))
+            }
+            _ => None,
+        }
+    } else {
+        None
+    };
+    overlay.set_annotation_image(moving_transparent_layer.unwrap_or_default());
     platform::trace_event(&format!(
         "selection.gesture.begin kind={kind:?} x={x} y={y}"
     ));
@@ -1168,7 +1367,14 @@ fn cancel_selection_gesture(
         .lock()
         .expect("selection geometry lock")
         .cancel();
-    *state.active_kind.lock().expect("active gesture lock") = None;
+    let kind = state
+        .active_kind
+        .lock()
+        .expect("active gesture lock")
+        .take();
+    if kind.is_some_and(toolbar_hidden_for_gesture) {
+        overlay.set_toolbar_resize_active(false);
+    }
     if let Some(transform) = state.current_transform(width, height) {
         let committed = state
             .geometry
@@ -1219,6 +1425,9 @@ fn finish_selection_gesture(
         .lock()
         .expect("active gesture lock")
         .take();
+    if kind.is_some_and(toolbar_hidden_for_gesture) {
+        overlay.set_toolbar_resize_active(false);
+    }
     let Some(candidate) = candidate else {
         state
             .geometry
@@ -1304,7 +1513,7 @@ fn finish_selection_gesture(
     if kind == GestureKind::Create {
         *state.editor.lock().expect("annotation editor lock") = Some(AnnotationEditor::default());
         state.clear_text_interaction();
-        overlay.set_annotation_size(3);
+        overlay.set_annotation_size(AnnotationSizeLevel::DEFAULT.as_ui());
         overlay.set_annotation_color_index(0);
         overlay.set_color_palette_open(false);
         overlay.set_size_menu_open(false);
@@ -1351,9 +1560,671 @@ fn finish_selection_gesture(
     overlay.invoke_focus_selection();
 }
 
+fn cancel_active_pointer_interaction(
+    overlay: &OverlayPrototype,
+    state: &SelectionState,
+    width: f64,
+    height: f64,
+) {
+    *state.active_drag.lock().expect("active pointer drag lock") = None;
+    overlay.set_active_drag_cursor(false);
+    overlay.set_hover_movable_annotation(false);
+    cancel_selection_gesture(overlay, state, width, height);
+    let cancelled_annotation = {
+        let mut guard = state.editor.lock().expect("annotation editor lock");
+        if let Some(editor) = guard.as_mut() {
+            let mut changed = false;
+            if editor.is_drawing() {
+                editor.cancel_draft();
+                changed = true;
+            }
+            if editor.cancel_move_annotation() {
+                changed = true;
+            }
+            changed
+        } else {
+            false
+        }
+    };
+    if cancelled_annotation {
+        if let Err(error) = refresh_annotation_preview(overlay, &state.crop, &state.editor) {
+            log::warn!("Could not restore annotation preview after pointer cancellation: {error}");
+        }
+    }
+}
+
+fn open_text_editor_for_annotation(
+    overlay: &OverlayPrototype,
+    state: &SelectionState,
+    annotation_id: u64,
+    x: f64,
+    y: f64,
+    width: f64,
+    height: f64,
+) {
+    let text_draft = {
+        let mut guard = state.editor.lock().expect("annotation editor lock");
+        let Some(editor) = guard.as_mut() else {
+            return;
+        };
+        if let Err(error) = editor.begin_text_edit(annotation_id) {
+            log::warn!("Could not open text annotation for editing: {error}");
+            return;
+        }
+        let Some(draft) = editor.text_draft().cloned() else {
+            return;
+        };
+        editor.set_active_text_style(draft.text_style);
+        editor.set_active_color(draft.color);
+        Some(draft)
+    };
+    let Some(text_draft) = text_draft else {
+        return;
+    };
+    *state.text_position.lock().expect("text position lock") = Some(text_draft.position);
+    show_text_editor(overlay, &text_draft, x + 8.0, y + 8.0, width, height);
+    if let Err(error) = refresh_annotation_preview(overlay, &state.crop, &state.editor) {
+        log::warn!("Could not render text editor preview: {error}");
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn handle_canvas_pointer_down(
+    overlay: &OverlayPrototype,
+    state: &SelectionState,
+    button: PointerButton,
+    x: f64,
+    y: f64,
+    width: f64,
+    height: f64,
+    modifiers: PointerModifiers,
+) {
+    *state.last_pointer.lock().expect("last pointer lock") = Some((x, y));
+
+    // Guard active drag ownership: ignore secondary buttons while another
+    // button owns the active drag; recover cleanly if the same button arrives
+    // again after a missed release outside the window.
+    if let Some(existing) = *state.active_drag.lock().expect("active pointer drag lock") {
+        if existing.owner_button() == button {
+            cancel_active_pointer_interaction(overlay, state, width, height);
+        } else {
+            return;
+        }
+    }
+
+    let annotation_mode = overlay.get_annotation_mode();
+    let committed = state
+        .geometry
+        .lock()
+        .expect("selection geometry lock")
+        .committed();
+    let transform = state.current_transform(width, height);
+    let selection_hit = match (committed, transform) {
+        (Some(rect), Some(transform)) => match hit_test_selection(rect, x, y, 5.0, transform) {
+            Ok(hit) => Some(hit),
+            Err(error) => {
+                log::warn!("Could not hit-test crop selection: {error}");
+                return;
+            }
+        },
+        _ => None,
+    };
+    let active_tool = state
+        .editor
+        .lock()
+        .expect("annotation editor lock")
+        .as_ref()
+        .map(AnnotationEditor::active_tool)
+        .unwrap_or_default();
+    let (hit_annotation_id, hit_text_id) = if annotation_mode {
+        hit_test_annotations_at_logical(state, x, y)
+    } else {
+        (None, None)
+    };
+
+    let text_editor_open = state
+        .text_position
+        .lock()
+        .expect("text position lock")
+        .is_some()
+        || overlay.get_text_entry_visible();
+    let text_awaiting_position = *state
+        .text_awaiting_position
+        .lock()
+        .expect("text reposition lock");
+    let toolbar_hit = toolbar_contains(overlay, x, y);
+    let toolbar_dragging = state
+        .toolbar_drag
+        .lock()
+        .expect("toolbar drag lock")
+        .is_some();
+
+    let decision = resolve_pointer_down(
+        button,
+        modifiers,
+        PointerDownContext {
+            session_active: state.session.is_active(),
+            closing: state.closing.load(Ordering::Acquire),
+            export_busy: overlay.get_export_busy(),
+            confirm_dialog_visible: overlay.get_confirm_selection_action_visible(),
+            toolbar_hit,
+            toolbar_dragging,
+            text_editor_open,
+            text_awaiting_position,
+            annotation_mode,
+            has_selection: committed.is_some(),
+            selection_hit,
+            active_tool,
+            hit_annotation_id,
+            hit_text_id,
+        },
+    );
+
+    match decision {
+        PointerDownDecision::Ignore => {}
+        PointerDownDecision::RepositionTextDraft => {
+            let bounds = *state.bounds.lock().expect("selection bounds lock");
+            let crop = state.crop.lock().expect("selected crop lock").clone();
+            let (Some(bounds), Some(crop)) = (bounds, crop) else {
+                return;
+            };
+            let Ok(Some(point)) = annotation_point(x, y, bounds, &crop) else {
+                return;
+            };
+            let text_draft = {
+                let mut guard = state.editor.lock().expect("annotation editor lock");
+                let Some(editor) = guard.as_mut() else {
+                    return;
+                };
+                if let Err(error) = editor.move_text_draft(point) {
+                    log::warn!("Could not move text annotation: {error}");
+                    return;
+                }
+                let Some(draft) = editor.text_draft().cloned() else {
+                    return;
+                };
+                draft
+            };
+            *state.text_position.lock().expect("text position lock") = Some(point);
+            *state
+                .text_awaiting_position
+                .lock()
+                .expect("text reposition lock") = false;
+            overlay.set_text_entry_awaiting_position(false);
+            overlay.set_text_entry_message("Text position updated.".into());
+            show_text_editor(overlay, &text_draft, x + 8.0, y + 8.0, width, height);
+            if let Err(error) = refresh_annotation_preview(overlay, &state.crop, &state.editor) {
+                log::warn!("Could not render text position preview: {error}");
+            }
+        }
+        PointerDownDecision::BeginMiddleSelectionMove => {
+            match begin_selection_move_gesture(overlay, state, x, y, width, height) {
+                Ok(true) => {
+                    let drag = ActivePointerDrag::MiddleMoveSelection;
+                    *state.active_drag.lock().expect("active pointer drag lock") = Some(drag);
+                    overlay.set_active_drag_cursor(drag.shows_move_cursor());
+                }
+                Ok(false) => {}
+                Err(error) => log::warn!("Could not begin middle-button selection move: {error}"),
+            }
+        }
+        PointerDownDecision::BeginCtrlMoveAnnotation(annotation_id) => {
+            let bounds = *state.bounds.lock().expect("selection bounds lock");
+            let point = {
+                let crop_guard = state.crop.lock().expect("selected crop lock");
+                match (bounds, crop_guard.as_ref()) {
+                    (Some(bounds), Some(crop)) => {
+                        annotation_point(x, y, bounds, crop).ok().flatten()
+                    }
+                    _ => None,
+                }
+            };
+            let Some(point) = point else {
+                return;
+            };
+            let started = {
+                let mut guard = state.editor.lock().expect("annotation editor lock");
+                guard
+                    .as_mut()
+                    .and_then(|editor| editor.begin_move_annotation(annotation_id, point).ok())
+                    .is_some()
+            };
+            if started {
+                let drag = ActivePointerDrag::CtrlMoveAnnotation { annotation_id };
+                *state.active_drag.lock().expect("active pointer drag lock") = Some(drag);
+                overlay.set_active_drag_cursor(drag.shows_move_cursor());
+            }
+        }
+        PointerDownDecision::BeginLeftSelectionGesture => {
+            match begin_selection_gesture(overlay, state, x, y, width, height) {
+                Ok(true) => {
+                    *state.active_drag.lock().expect("active pointer drag lock") =
+                        Some(ActivePointerDrag::LeftSelectionGesture);
+                }
+                Ok(false) => {}
+                Err(error) => log::warn!("Could not begin selection gesture: {error}"),
+            }
+        }
+        PointerDownDecision::BeginTextPress(annotation_id) => {
+            *state.active_drag.lock().expect("active pointer drag lock") =
+                Some(ActivePointerDrag::TextAnnotationPress {
+                    annotation_id,
+                    press_x: x,
+                    press_y: y,
+                    dragging: false,
+                });
+        }
+        PointerDownDecision::BeginNewText => {
+            let bounds = *state.bounds.lock().expect("selection bounds lock");
+            let crop = state.crop.lock().expect("selected crop lock").clone();
+            let (Some(bounds), Some(crop)) = (bounds, crop) else {
+                return;
+            };
+            let Ok(Some(point)) = annotation_point(x, y, bounds, &crop) else {
+                return;
+            };
+            let text_draft = {
+                let mut guard = state.editor.lock().expect("annotation editor lock");
+                let Some(editor) = guard.as_mut() else {
+                    return;
+                };
+                editor.begin_text_annotation(point);
+                editor.text_draft().cloned()
+            };
+            let Some(text_draft) = text_draft else {
+                return;
+            };
+            *state.text_position.lock().expect("text position lock") = Some(text_draft.position);
+            show_text_editor(overlay, &text_draft, x + 8.0, y + 8.0, width, height);
+            if let Err(error) = refresh_annotation_preview(overlay, &state.crop, &state.editor) {
+                log::warn!("Could not render text editor preview: {error}");
+            }
+        }
+        PointerDownDecision::BeginDrawAnnotation => {
+            let bounds = *state.bounds.lock().expect("selection bounds lock");
+            let point = {
+                let crop_guard = state.crop.lock().expect("selected crop lock");
+                match (bounds, crop_guard.as_ref()) {
+                    (Some(bounds), Some(crop)) => {
+                        annotation_point(x, y, bounds, crop).ok().flatten()
+                    }
+                    _ => None,
+                }
+            };
+            let Some(point) = point else {
+                return;
+            };
+            if let Some(editor) = state
+                .editor
+                .lock()
+                .expect("annotation editor lock")
+                .as_mut()
+            {
+                editor.begin(point);
+                *state.active_drag.lock().expect("active pointer drag lock") =
+                    Some(ActivePointerDrag::DrawAnnotation);
+            }
+            if let Err(error) = refresh_annotation_preview(overlay, &state.crop, &state.editor) {
+                log::warn!("Could not render annotation preview: {error}");
+            }
+        }
+    }
+}
+
+fn handle_canvas_pointer_move(
+    overlay: &OverlayPrototype,
+    state: &SelectionState,
+    x: f64,
+    y: f64,
+    width: f64,
+    height: f64,
+    modifiers: PointerModifiers,
+) {
+    *state.last_pointer.lock().expect("last pointer lock") = Some((x, y));
+
+    let active_drag = *state.active_drag.lock().expect("active pointer drag lock");
+    match active_drag {
+        Some(ActivePointerDrag::MiddleMoveSelection | ActivePointerDrag::LeftSelectionGesture) => {
+            if let Err(error) = update_selection_gesture(overlay, state, x, y, width, height) {
+                log::warn!("Could not update selection gesture: {error}");
+                cancel_active_pointer_interaction(overlay, state, width, height);
+            }
+        }
+        Some(ActivePointerDrag::CtrlMoveAnnotation { .. }) => {
+            if state.current_transform(width, height).is_none() {
+                return;
+            }
+            let bounds = *state.bounds.lock().expect("selection bounds lock");
+            let Some(bounds) = bounds else {
+                return;
+            };
+            let mapped = {
+                let crop = state.crop.lock().expect("selected crop lock");
+                let Some(crop) = crop.as_ref() else {
+                    return;
+                };
+                annotation_point(x, y, bounds, crop)
+                    .ok()
+                    .flatten()
+                    .map(|point| (point, crop.width(), crop.height()))
+            };
+            if let Some((point, crop_w, crop_h)) = mapped {
+                let changed = state
+                    .editor
+                    .lock()
+                    .expect("annotation editor lock")
+                    .as_mut()
+                    .is_some_and(|editor| editor.update_move_annotation(point, crop_w, crop_h));
+                if changed {
+                    if let Err(error) =
+                        refresh_annotation_preview(overlay, &state.crop, &state.editor)
+                    {
+                        log::warn!("Could not render moved annotation preview: {error}");
+                    }
+                }
+            }
+        }
+        Some(ActivePointerDrag::TextAnnotationPress {
+            annotation_id,
+            press_x,
+            press_y,
+            mut dragging,
+        }) => {
+            if state.current_transform(width, height).is_none() {
+                return;
+            }
+            let bounds = *state.bounds.lock().expect("selection bounds lock");
+            let Some(bounds) = bounds else {
+                return;
+            };
+            if !dragging {
+                if !ActivePointerDrag::should_start_text_drag(press_x, press_y, x, y) {
+                    return;
+                }
+                let anchor = {
+                    let crop = state.crop.lock().expect("selected crop lock");
+                    crop.as_ref()
+                        .and_then(|crop| annotation_point(press_x, press_y, bounds, crop).ok())
+                        .flatten()
+                };
+                let Some(anchor) = anchor else {
+                    return;
+                };
+                let started = state
+                    .editor
+                    .lock()
+                    .expect("annotation editor lock")
+                    .as_mut()
+                    .and_then(|editor| editor.begin_move_annotation(annotation_id, anchor).ok())
+                    .is_some();
+                if !started {
+                    return;
+                }
+                dragging = true;
+                let drag = ActivePointerDrag::TextAnnotationPress {
+                    annotation_id,
+                    press_x,
+                    press_y,
+                    dragging: true,
+                };
+                *state.active_drag.lock().expect("active pointer drag lock") = Some(drag);
+                overlay.set_active_drag_cursor(drag.shows_move_cursor());
+            }
+            if dragging {
+                let mapped = {
+                    let crop = state.crop.lock().expect("selected crop lock");
+                    let Some(crop) = crop.as_ref() else {
+                        return;
+                    };
+                    annotation_point(x, y, bounds, crop)
+                        .ok()
+                        .flatten()
+                        .map(|point| (point, crop.width(), crop.height()))
+                };
+                if let Some((point, crop_w, crop_h)) = mapped {
+                    let changed = state
+                        .editor
+                        .lock()
+                        .expect("annotation editor lock")
+                        .as_mut()
+                        .is_some_and(|editor| editor.update_move_annotation(point, crop_w, crop_h));
+                    if changed {
+                        if let Err(error) =
+                            refresh_annotation_preview(overlay, &state.crop, &state.editor)
+                        {
+                            log::warn!("Could not render moved text preview: {error}");
+                        }
+                    }
+                }
+            }
+        }
+        Some(ActivePointerDrag::DrawAnnotation) => {
+            if state.current_transform(width, height).is_none() {
+                return;
+            }
+            let bounds = *state.bounds.lock().expect("selection bounds lock");
+            let Some(bounds) = bounds else {
+                return;
+            };
+            // A crop can be many megabytes; pointer movement needs only its
+            // dimensions. Borrow it briefly instead of cloning every pixel.
+            let mapped = {
+                let crop = state.crop.lock().expect("selected crop lock");
+                let Some(crop) = crop.as_ref() else {
+                    return;
+                };
+                annotation_point(x, y, bounds, crop)
+            };
+            if let Ok(Some(point)) = mapped {
+                let drawing = {
+                    let mut guard = state.editor.lock().expect("annotation editor lock");
+                    if let Some(editor) = guard.as_mut().filter(|editor| editor.is_drawing()) {
+                        editor.update(point);
+                        true
+                    } else {
+                        false
+                    }
+                };
+                if drawing {
+                    if let Err(error) =
+                        refresh_annotation_preview(overlay, &state.crop, &state.editor)
+                    {
+                        log::warn!("Could not render annotation preview: {error}");
+                    }
+                }
+            }
+        }
+        None => {
+            if state
+                .geometry
+                .lock()
+                .expect("selection geometry lock")
+                .is_active()
+            {
+                if let Err(error) = update_selection_gesture(overlay, state, x, y, width, height) {
+                    log::warn!("Could not update selection gesture: {error}");
+                    cancel_active_pointer_interaction(overlay, state, width, height);
+                }
+                return;
+            }
+            update_hover_cursor(overlay, state, x, y, modifiers);
+        }
+    }
+}
+
+fn handle_canvas_pointer_up(
+    overlay: &OverlayPrototype,
+    state: &SelectionState,
+    button: PointerButton,
+    x: f64,
+    y: f64,
+    width: f64,
+    height: f64,
+) {
+    let active_drag = {
+        let mut guard = state.active_drag.lock().expect("active pointer drag lock");
+        match *guard {
+            Some(drag) if drag.owner_button() == button => guard.take(),
+            Some(_) => return,
+            None => None,
+        }
+    };
+    overlay.set_active_drag_cursor(false);
+
+    match active_drag {
+        Some(ActivePointerDrag::MiddleMoveSelection | ActivePointerDrag::LeftSelectionGesture) => {
+            finish_selection_gesture(overlay, state, x, y, width, height);
+        }
+        Some(ActivePointerDrag::CtrlMoveAnnotation { .. }) => {
+            finish_annotation_move_at(overlay, state, x, y, width, height);
+        }
+        Some(ActivePointerDrag::TextAnnotationPress {
+            annotation_id,
+            dragging,
+            ..
+        }) => {
+            if dragging {
+                finish_annotation_move_at(overlay, state, x, y, width, height);
+            } else {
+                open_text_editor_for_annotation(overlay, state, annotation_id, x, y, width, height);
+            }
+        }
+        Some(ActivePointerDrag::DrawAnnotation) => {
+            if state.current_transform(width, height).is_none() {
+                return;
+            }
+            let crop = state.crop.lock().expect("selected crop lock").clone();
+            let bounds = *state.bounds.lock().expect("selection bounds lock");
+            let (Some(crop), Some(bounds)) = (crop, bounds) else {
+                return;
+            };
+            let Ok(Some(point)) = annotation_point(x, y, bounds, &crop) else {
+                return;
+            };
+            {
+                let mut guard = state.editor.lock().expect("annotation editor lock");
+                if let Some(editor) = guard.as_mut().filter(|editor| editor.is_drawing()) {
+                    editor.update(point);
+                    let style = editor.active_stroke_style();
+                    if let Err(error) = editor.finish(style, crop.width(), crop.height()) {
+                        log::warn!("Could not finish annotation: {error}");
+                    }
+                } else {
+                    return;
+                }
+            }
+            if let Err(error) = refresh_annotation_preview(overlay, &state.crop, &state.editor) {
+                log::warn!("Could not render annotation preview: {error}");
+            }
+        }
+        None => {
+            if button == PointerButton::Left
+                && state
+                    .geometry
+                    .lock()
+                    .expect("selection geometry lock")
+                    .is_active()
+            {
+                finish_selection_gesture(overlay, state, x, y, width, height);
+            }
+        }
+    }
+
+    let ctrl_held = overlay.get_control_held();
+    update_hover_cursor(
+        overlay,
+        state,
+        x,
+        y,
+        PointerModifiers {
+            control: ctrl_held,
+            meta: ctrl_held,
+        },
+    );
+}
+
+fn finish_annotation_move_at(
+    overlay: &OverlayPrototype,
+    state: &SelectionState,
+    x: f64,
+    y: f64,
+    width: f64,
+    height: f64,
+) {
+    if state.current_transform(width, height).is_none() {
+        cancel_active_pointer_interaction(overlay, state, width, height);
+        return;
+    }
+    let bounds = *state.bounds.lock().expect("selection bounds lock");
+    let mapped = {
+        let crop_guard = state.crop.lock().expect("selected crop lock");
+        match (bounds, crop_guard.as_ref()) {
+            (Some(bounds), Some(crop)) => annotation_point(x, y, bounds, crop)
+                .ok()
+                .flatten()
+                .map(|point| (point, crop.width(), crop.height())),
+            _ => None,
+        }
+    };
+    let Some((point, crop_w, crop_h)) = mapped else {
+        cancel_active_pointer_interaction(overlay, state, width, height);
+        return;
+    };
+    let result = {
+        let mut guard = state.editor.lock().expect("annotation editor lock");
+        if let Some(editor) = guard
+            .as_mut()
+            .filter(|editor| editor.is_moving_annotation())
+        {
+            editor.update_move_annotation(point, crop_w, crop_h);
+            editor.finish_move_annotation(crop_w, crop_h)
+        } else {
+            Ok(false)
+        }
+    };
+    if let Err(error) = result {
+        log::warn!("Could not commit moved annotation: {error}");
+    }
+    if let Err(error) = refresh_annotation_preview(overlay, &state.crop, &state.editor) {
+        log::warn!("Could not render annotation preview after move: {error}");
+    }
+}
+
 fn install_overlay_scale_factor_handler(overlay: &OverlayPrototype, state: SelectionState) {
     let weak_overlay = overlay.as_weak();
     overlay.window().on_winit_window_event(move |_, event| {
+        match event {
+            winit::event::WindowEvent::Focused(false) => {
+                if let Some(overlay) = weak_overlay.upgrade() {
+                    let width = f64::from(overlay.get_frame_viewport_width());
+                    let height = f64::from(overlay.get_frame_viewport_height());
+                    overlay.set_control_held(false);
+                    cancel_active_pointer_interaction(&overlay, &state, width, height);
+                }
+                return EventResult::Propagate;
+            }
+            winit::event::WindowEvent::ModifiersChanged(modifiers) => {
+                if let Some(overlay) = weak_overlay.upgrade() {
+                    if !overlay.get_text_entry_visible() {
+                        let ctrl_held = modifiers.state().control_key();
+                        if overlay.get_control_held() != ctrl_held {
+                            overlay.set_control_held(ctrl_held);
+                            refresh_hover_cursor_from_last_pointer(
+                                &overlay,
+                                &state,
+                                PointerModifiers {
+                                    control: ctrl_held,
+                                    meta: ctrl_held,
+                                },
+                            );
+                        }
+                    }
+                }
+                return EventResult::Propagate;
+            }
+            winit::event::WindowEvent::ScaleFactorChanged { .. } => {}
+            _ => return EventResult::Propagate,
+        }
         let winit::event::WindowEvent::ScaleFactorChanged { scale_factor, .. } = event else {
             return EventResult::Propagate;
         };
@@ -1367,6 +2238,18 @@ fn install_overlay_scale_factor_handler(overlay: &OverlayPrototype, state: Selec
         let Some(overlay) = weak_overlay.upgrade() else {
             return EventResult::Propagate;
         };
+        *state.active_drag.lock().expect("active pointer drag lock") = None;
+        overlay.set_active_drag_cursor(false);
+        overlay.set_hover_movable_annotation(false);
+        if let Some(editor) = state
+            .editor
+            .lock()
+            .expect("annotation editor lock")
+            .as_mut()
+        {
+            editor.cancel_draft();
+            editor.cancel_move_annotation();
+        }
         state
             .geometry
             .lock()
@@ -1457,15 +2340,20 @@ fn install_overlay_scale_factor_handler(overlay: &OverlayPrototype, state: Selec
             if crop.width() > 0 && crop.height() > 0 {
                 let x = bounds.x + point.x * bounds.width / f64::from(crop.width()) + 8.0;
                 let y = bounds.y + point.y * bounds.height / f64::from(crop.height()) + 8.0;
-                overlay.set_text_entry_x(
-                    x.max(0.0)
-                        .min((logical_size.width - TEXT_EDITOR_WIDTH).max(0.0))
-                        as f32,
+                let panel_height = text_editor_panel_height(
+                    overlay.get_text_entry_line_count(),
+                    !overlay.get_text_entry_message().is_empty(),
+                    overlay.get_text_entry_awaiting_position(),
                 );
-                overlay.set_text_entry_y(
-                    y.min((logical_size.height - TEXT_EDITOR_HEIGHT).max(0.0))
-                        .max(0.0) as f32,
+                let (clamped_x, clamped_y) = clamp_text_editor_origin(
+                    x,
+                    y,
+                    logical_size.width,
+                    logical_size.height,
+                    panel_height,
                 );
+                overlay.set_text_entry_x(clamped_x as f32);
+                overlay.set_text_entry_y(clamped_y as f32);
             }
         }
 
@@ -1531,9 +2419,46 @@ fn update_preview_if_possible(
     }
 }
 
+fn schedule_window_reveal<T: ComponentHandle + 'static>(weak: slint::Weak<T>) {
+    slint::Timer::single_shot(std::time::Duration::ZERO, move || {
+        let Some(window) = weak.upgrade() else {
+            return;
+        };
+        match platform::windows::reveal_window_if_ready(window.window()) {
+            Ok(true) => {}
+            Ok(false) => schedule_window_reveal(weak.clone()),
+            Err(error) => log::warn!("Could not reveal window: {error}"),
+        }
+    });
+}
+
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let startup_started = Instant::now();
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
+    #[cfg(target_os = "windows")]
+    if let Some(result) = platform::windows_updater::run_handoff_if_requested() {
+        result.map_err(std::io::Error::other)?;
+        return Ok(());
+    }
+    #[cfg(target_os = "windows")]
+    if std::env::args_os().any(|argument| argument == "--test-notification") {
+        let frame = CapturedFrame::new(8, 8, vec![48, 128, 224, 255].repeat(64))
+            .map_err(std::io::Error::other)?;
+        platform::show_screenshot_notification("Carambola test notification", 0, &frame)
+            .map_err(std::io::Error::other)?;
+        std::thread::sleep(std::time::Duration::from_secs(2));
+        let history_count =
+            platform::notification_center_entry_count().map_err(std::io::Error::other)?;
+        if history_count == 0 {
+            return Err(std::io::Error::other(
+                "Windows accepted the test toast, but Notification Center has no Carambola entry",
+            )
+            .into());
+        }
+        std::thread::sleep(std::time::Duration::from_secs(8));
+        platform::shutdown_notification_worker();
+        return Ok(());
+    }
     #[cfg(target_os = "windows")]
     let _single_instance =
         match platform::windows::SingleInstanceGuard::acquire().map_err(std::io::Error::other)? {
@@ -1544,6 +2469,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
         };
     platform::initialize().map_err(std::io::Error::other)?;
+    #[cfg(target_os = "windows")]
+    if let Err(error) = platform::initialize_notification_registration() {
+        log::warn!("Could not register Windows notifications at startup: {error}");
+    }
     #[cfg(target_os = "windows")]
     let _window_diagnostics = match platform::window_diagnostics::WindowDiagnostics::start() {
         Ok(diagnostics) => diagnostics,
@@ -1569,7 +2498,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         ));
         backend_result?;
     }
-    log::info!("Carambola native capture app started");
+    log::info!("Carambola capture app started");
 
     platform::trace_event("main.before_overlay_create");
     let overlay = OverlayPrototype::new().map_err(|error| {
@@ -1600,11 +2529,52 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         ));
     }
     initial_settings.capture_shortcut = initial_settings.capture_shortcut.normalize_legacy_letter();
+    #[cfg(target_os = "windows")]
+    let initial_startup_enabled = {
+        let mut registrar = platform::windows_startup::WindowsStartupRegistrar;
+        let mut startup_error = registrar
+            .set_enabled(initial_settings.launch_on_startup)
+            .err()
+            .map(|error| format!("Could not apply the Windows startup preference: {error}"));
+        let actual_enabled = match registrar.is_enabled() {
+            Ok(enabled) => enabled,
+            Err(error) => {
+                let message = format!("Could not read the Windows startup registration: {error}");
+                startup_error = Some(match startup_error {
+                    Some(previous) => format!("{previous}. {message}"),
+                    None => message,
+                });
+                false
+            }
+        };
+        if let Some(error) = startup_error {
+            log::warn!("{error}");
+            settings_load_error = Some(match settings_load_error.take() {
+                Some(previous) => format!("{previous}. {error}"),
+                None => error,
+            });
+        }
+        actual_enabled
+    };
+    #[cfg(not(target_os = "windows"))]
+    let initial_startup_enabled = false;
     let settings_path = Arc::new(loaded_settings_path);
     let application_settings = Arc::new(Mutex::new(initial_settings));
     let settings_window = SettingsPrototype::new().map_err(|error| {
         std::io::Error::other(format!("Could not create the Settings window: {error}"))
     })?;
+    let about_window = AboutPrototype::new().map_err(|error| {
+        std::io::Error::other(format!("Could not create the About window: {error}"))
+    })?;
+    about_window.set_app_version(env!("CARGO_PKG_VERSION").into());
+    {
+        let weak_about_window = about_window.as_weak();
+        about_window.on_close_about(move || {
+            if let Some(about_window) = weak_about_window.upgrade() {
+                let _ = about_window.hide();
+            }
+        });
+    }
     {
         let current = application_settings
             .lock()
@@ -1619,6 +2589,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         );
         settings_window.set_capture_shortcut(current.capture_shortcut.display().into());
         settings_window.set_notifications_enabled(current.notifications_enabled);
+    }
+    settings_window.set_startup_supported(cfg!(target_os = "windows"));
+    settings_window.set_startup_enabled(initial_startup_enabled);
+    #[cfg(target_os = "windows")]
+    {
+        let updater_supported = platform::windows_updater::is_installed_copy();
+        log::info!(
+            "Windows update checker available={updater_supported} (installed-copy detection requires unins000.exe beside the executable)"
+        );
+        settings_window.set_updater_supported(updater_supported);
     }
     if let Some(error) = settings_load_error {
         settings_window.set_settings_message(error.into());
@@ -1696,6 +2676,153 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
         }
     });
+    #[cfg(target_os = "windows")]
+    {
+        let settings_for_startup = application_settings.clone();
+        let settings_path_for_startup = settings_path.clone();
+        let weak_settings_for_startup = settings_window.as_weak();
+        settings_window.on_startup_toggled(move |enabled| {
+            let result = (|| {
+                let mut current = settings_for_startup
+                    .lock()
+                    .map_err(|_| "Application settings lock is unavailable".to_string())?;
+                let mut registrar = platform::windows_startup::WindowsStartupRegistrar;
+                settings::change_startup_preference(
+                    &mut current,
+                    enabled,
+                    &mut registrar,
+                    |updated| {
+                        let path =
+                            settings_path_for_startup.as_ref().as_ref().ok_or_else(|| {
+                                "Carambola settings file path is unavailable".to_string()
+                            })?;
+                        updated.save_to(path)
+                    },
+                )
+            })();
+            if let Some(window) = weak_settings_for_startup.upgrade() {
+                match result {
+                    Ok(()) => {
+                        window.set_startup_enabled(enabled);
+                        window.set_settings_message(if enabled {
+                            "Carambola will start when you sign in.".into()
+                        } else {
+                            "Carambola will not start automatically.".into()
+                        });
+                    }
+                    Err(error) => {
+                        let actual_enabled =
+                            platform::windows_startup::is_startup_enabled().unwrap_or(false);
+                        window.set_startup_enabled(actual_enabled);
+                        window.set_settings_message(
+                            format!("Could not update the Windows startup setting: {error}").into(),
+                        );
+                    }
+                }
+            }
+        });
+    }
+    #[cfg(target_os = "windows")]
+    {
+        let weak_settings_for_update = settings_window.as_weak();
+        settings_window.on_check_for_updates(move || {
+            let Some(window) = weak_settings_for_update.upgrade() else {
+                return;
+            };
+            if window.get_update_checking() {
+                return;
+            }
+            if !platform::windows_updater::is_installed_copy() {
+                log::warn!(
+                    "Refusing an update check from a non-installed Carambola copy"
+                );
+                window.set_settings_message(
+                    "Updates are available for the installed copy of Carambola.".into(),
+                );
+                return;
+            }
+
+            window.set_update_checking(true);
+            window.set_settings_message("Checking for Carambola updates…".into());
+            let weak_settings_for_update_result = weak_settings_for_update.clone();
+            thread::spawn(move || {
+                let result = platform::windows_updater::check_for_updates(env!("CARGO_PKG_VERSION"));
+                if let Err(error) = &result {
+                    log::warn!("Carambola update check failed: {error}");
+                }
+                let dispatch_result = slint::invoke_from_event_loop(move || {
+                    let Some(window) = weak_settings_for_update_result.upgrade() else {
+                        return;
+                    };
+                    window.set_update_checking(false);
+                    match result {
+                        Ok(Some(offer)) => {
+                            let version = offer.version.to_string();
+                            if !platform::windows_updater::confirm_update(&version) {
+                                window.set_settings_message(
+                                    format!("Carambola {version} is available; installation was cancelled.")
+                                        .into(),
+                                );
+                                return;
+                            }
+
+                            window.set_update_checking(true);
+                            window.set_settings_message(
+                                format!("Downloading and verifying Carambola {version}…").into(),
+                            );
+                            let weak_settings_for_download = window.as_weak();
+                            thread::spawn(move || {
+                                let result = platform::windows_updater::download_and_verify(&offer)
+                                    .and_then(|installer| {
+                                        platform::windows_updater::start_handoff(&installer)
+                                    });
+                                match result {
+                                    Ok(()) => {
+                                        log::info!("Verified update is ready; closing Carambola for Setup");
+                                        if let Err(error) = slint::invoke_from_event_loop(move || {
+                                            if let Some(window) = weak_settings_for_download.upgrade() {
+                                                window.set_update_checking(false);
+                                                window.set_settings_message(
+                                                    "Update verified. Carambola is closing before Setup starts.".into(),
+                                                );
+                                            }
+                                            let _ = slint::quit_event_loop();
+                                        }) {
+                                            log::warn!("Could not finish the update handoff: {error}");
+                                        }
+                                    }
+                                    Err(error) => {
+                                        log::warn!("Carambola update download or handoff failed: {error}");
+                                        let display_error = error.clone();
+                                        if let Err(dispatch_error) = slint::invoke_from_event_loop(move || {
+                                            if let Some(window) = weak_settings_for_download.upgrade() {
+                                                window.set_update_checking(false);
+                                                window.set_settings_message(
+                                                    format!("Update failed: {display_error}").into(),
+                                                );
+                                            }
+                                        }) {
+                                            log::warn!("Could not show the update error in Settings: {dispatch_error}");
+                                        }
+                                    }
+                                }
+                            });
+                        }
+                        Ok(None) => window.set_settings_message(
+                            "Carambola is up to date; no newer compatible Windows release was found."
+                                .into(),
+                        ),
+                        Err(error) => window.set_settings_message(
+                            format!("Could not check for updates: {error}").into(),
+                        ),
+                    }
+                });
+                if let Err(error) = dispatch_result {
+                    log::warn!("Could not display the Carambola update check result: {error}");
+                }
+            });
+        });
+    }
     let settings_for_shortcut = application_settings.clone();
     let settings_path_for_shortcut = settings_path.clone();
     #[cfg(target_os = "windows")]
@@ -1775,6 +2902,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         slint::CloseRequestResponse::HideWindow
     });
+    about_window
+        .window()
+        .on_close_requested(|| slint::CloseRequestResponse::HideWindow);
 
     let selection = SelectionState::new();
     let export_busy = Arc::new(AtomicBool::new(false));
@@ -1808,6 +2938,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         *state_for_capture.bounds.lock().expect("selection bounds lock") = None;
         *state_for_capture.geometry.lock().expect("selection geometry lock") = SelectionGeometry::default();
         *state_for_capture.active_kind.lock().expect("active gesture lock") = None;
+        *state_for_capture.active_drag.lock().expect("active pointer drag lock") = None;
+        *state_for_capture.last_pointer.lock().expect("last pointer lock") = None;
         *state_for_capture.viewport.lock().expect("frame viewport lock") = None;
         *state_for_capture.editor.lock().expect("annotation editor lock") = None;
         state_for_capture.clear_text_interaction();
@@ -1819,6 +2951,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         overlay.set_annotation_mode(false);
         overlay.set_overlay_closing(false);
         overlay.set_control_held(false);
+        overlay.set_hover_movable_annotation(false);
+        overlay.set_active_drag_cursor(false);
         overlay.set_fade_animation_enabled(false);
         // The captured image is installed before show. Start its fade with a
         // light tint instead of an opaque black frame on the first capture.
@@ -1827,7 +2961,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         overlay.set_color_palette_open(false);
         overlay.set_size_menu_open(false);
         overlay.set_annotation_color_index(0);
-        overlay.set_annotation_size(3);
+        overlay.set_annotation_size(AnnotationSizeLevel::DEFAULT.as_ui());
         overlay.set_confirm_selection_action_visible(false);
         overlay.set_annotation_image(Image::default());
         overlay.set_text_entry_visible(false);
@@ -2091,6 +3225,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 .lock()
                 .expect("active gesture lock") = None;
             *state_for_cancel
+                .active_drag
+                .lock()
+                .expect("active pointer drag lock") = None;
+            *state_for_cancel
+                .last_pointer
+                .lock()
+                .expect("last pointer lock") = None;
+            *state_for_cancel
                 .viewport
                 .lock()
                 .expect("frame viewport lock") = None;
@@ -2105,348 +3247,55 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let weak_overlay = overlay.as_weak();
     let state_for_down = selection.clone();
-    overlay.on_pointer_down(move |x, y, width, height, control, meta| {
+    overlay.on_pointer_down(move |button, x, y, width, height, control, meta| {
         let Some(overlay) = weak_overlay.upgrade() else {
             return;
         };
-        if !state_for_down.session.is_active()
-            || state_for_down
-                .geometry
-                .lock()
-                .expect("selection geometry lock")
-                .is_active()
-        {
-            return;
-        }
-        if overlay.get_annotation_mode() {
-            let transform = match state_for_down.current_transform(width as f64, height as f64) {
-                Some(transform) => transform,
-                None => return,
-            };
-            if toolbar_contains(&overlay, x as f64, y as f64)
-                || state_for_down
-                    .toolbar_drag
-                    .lock()
-                    .expect("toolbar drag lock")
-                    .is_some()
-            {
-                return;
-            }
-
-            let committed = state_for_down
-                .geometry
-                .lock()
-                .expect("selection geometry lock")
-                .committed();
-            if let Some(rect) = committed {
-                let hit = match hit_test_selection(rect, x as f64, y as f64, 5.0, transform) {
-                    Ok(hit) => hit,
-                    Err(error) => {
-                        log::warn!("Could not hit-test crop selection: {error}");
-                        return;
-                    }
-                };
-                let starts_crop_gesture = match hit {
-                    SelectionHit::Outside | SelectionHit::Resize(_) => true,
-                    SelectionHit::Move => crop_move_modifier(control, meta),
-                };
-                if starts_crop_gesture {
-                    if let Err(error) = begin_selection_gesture(
-                        &overlay,
-                        &state_for_down,
-                        x as f64,
-                        y as f64,
-                        width as f64,
-                        height as f64,
-                    ) {
-                        log::warn!("Could not begin crop selection gesture: {error}");
-                    }
-                    return;
-                }
-            }
-            let bounds = *state_for_down.bounds.lock().expect("selection bounds lock");
-            let crop = state_for_down
-                .crop
-                .lock()
-                .expect("selected crop lock")
-                .clone();
-            let (Some(bounds), Some(crop)) = (bounds, crop) else {
-                return;
-            };
-            let Ok(Some(point)) = annotation_point(x as f64, y as f64, bounds, &crop) else {
-                return;
-            };
-            let awaiting_position = *state_for_down
-                .text_awaiting_position
-                .lock()
-                .expect("text reposition lock");
-            if awaiting_position {
-                let text_draft = {
-                    let mut guard = state_for_down
-                        .editor
-                        .lock()
-                        .expect("annotation editor lock");
-                    let Some(editor) = guard.as_mut() else {
-                        return;
-                    };
-                    if let Err(error) = editor.move_text_draft(point) {
-                        log::warn!("Could not move text annotation: {error}");
-                        return;
-                    }
-                    let Some(draft) = editor.text_draft().cloned() else {
-                        return;
-                    };
-                    draft
-                };
-                *state_for_down
-                    .text_position
-                    .lock()
-                    .expect("text position lock") = Some(point);
-                *state_for_down
-                    .text_awaiting_position
-                    .lock()
-                    .expect("text reposition lock") = false;
-                overlay.set_text_entry_awaiting_position(false);
-                overlay.set_text_entry_message("Text position updated.".into());
-                show_text_editor(
-                    &overlay,
-                    &text_draft,
-                    x as f64 + 8.0,
-                    y as f64 + 8.0,
-                    width as f64,
-                    height as f64,
-                );
-                if let Err(error) = refresh_annotation_preview(
-                    &overlay,
-                    &state_for_down.crop,
-                    &state_for_down.editor,
-                ) {
-                    log::warn!("Could not render text position preview: {error}");
-                }
-                return;
-            }
-            if state_for_down
-                .text_position
-                .lock()
-                .expect("text position lock")
-                .is_some()
-            {
-                return;
-            }
-            let text_tool = state_for_down
-                .editor
-                .lock()
-                .expect("annotation editor lock")
-                .as_ref()
-                .is_some_and(|editor| editor.active_tool() == AnnotationTool::Text);
-            if text_tool {
-                let text_draft = {
-                    let mut guard = state_for_down
-                        .editor
-                        .lock()
-                        .expect("annotation editor lock");
-                    let Some(editor) = guard.as_mut() else { return };
-                    if let Some(id) = editor.text_annotation_at(point) {
-                        if let Err(error) = editor.begin_text_edit(id) {
-                            log::warn!("Could not open text annotation for editing: {error}");
-                            return;
-                        }
-                    } else {
-                        editor.begin_text_annotation(point);
-                    }
-                    let Some(draft) = editor.text_draft().cloned() else {
-                        return;
-                    };
-                    editor.set_active_text_style(draft.text_style);
-                    editor.set_active_color(draft.color);
-                    Some(draft)
-                };
-                let Some(text_draft) = text_draft else {
-                    return;
-                };
-                *state_for_down
-                    .text_position
-                    .lock()
-                    .expect("text position lock") = Some(text_draft.position);
-                show_text_editor(
-                    &overlay,
-                    &text_draft,
-                    x as f64 + 8.0,
-                    y as f64 + 8.0,
-                    width as f64,
-                    height as f64,
-                );
-                if let Err(error) = refresh_annotation_preview(
-                    &overlay,
-                    &state_for_down.crop,
-                    &state_for_down.editor,
-                ) {
-                    log::warn!("Could not render text editor preview: {error}");
-                }
-                return;
-            }
-            if let Some(editor) = state_for_down
-                .editor
-                .lock()
-                .expect("annotation editor lock")
-                .as_mut()
-            {
-                editor.begin(point);
-            }
-            if let Err(error) =
-                refresh_annotation_preview(&overlay, &state_for_down.crop, &state_for_down.editor)
-            {
-                log::warn!("Could not render annotation preview: {error}");
-            }
-            return;
-        }
-        if let Err(error) = begin_selection_gesture(
+        handle_canvas_pointer_down(
             &overlay,
             &state_for_down,
+            map_pointer_button(button),
             x as f64,
             y as f64,
             width as f64,
             height as f64,
-        ) {
-            log::warn!("Could not begin selection gesture: {error}");
-        }
+            PointerModifiers { control, meta },
+        );
     });
 
     let weak_overlay = overlay.as_weak();
     let state_for_move = selection.clone();
-    overlay.on_pointer_move(move |x, y, width, height| {
+    overlay.on_pointer_move(move |x, y, width, height, control, meta| {
         platform::diagnose_cursor_motion();
         let Some(overlay) = weak_overlay.upgrade() else {
             return;
         };
-        if state_for_move
-            .geometry
-            .lock()
-            .expect("selection geometry lock")
-            .is_active()
-        {
-            if let Err(error) = update_selection_gesture(
-                &overlay,
-                &state_for_move,
-                x as f64,
-                y as f64,
-                width as f64,
-                height as f64,
-            ) {
-                log::warn!("Could not update selection gesture: {error}");
-                cancel_selection_gesture(&overlay, &state_for_move, width as f64, height as f64);
-            }
-            return;
-        }
-        if state_for_move
-            .current_transform(width as f64, height as f64)
-            .is_none()
-        {
-            return;
-        }
-        let bounds = *state_for_move.bounds.lock().expect("selection bounds lock");
-        let Some(bounds) = bounds else {
-            return;
-        };
-        // A crop can be many megabytes; pointer movement needs only its
-        // dimensions. Borrow it briefly instead of cloning every pixel.
-        let mapped = {
-            let crop = state_for_move.crop.lock().expect("selected crop lock");
-            let Some(crop) = crop.as_ref() else {
-                return;
-            };
-            annotation_point(x as f64, y as f64, bounds, crop)
-        };
-        if let Ok(Some(point)) = mapped {
-            let drawing = {
-                let mut guard = state_for_move
-                    .editor
-                    .lock()
-                    .expect("annotation editor lock");
-                if let Some(editor) = guard.as_mut().filter(|editor| editor.is_drawing()) {
-                    editor.update(point);
-                    true
-                } else {
-                    false
-                }
-            };
-            if drawing {
-                if let Err(error) = refresh_annotation_preview(
-                    &overlay,
-                    &state_for_move.crop,
-                    &state_for_move.editor,
-                ) {
-                    log::warn!("Could not render annotation preview: {error}");
-                }
-            }
-        }
+        handle_canvas_pointer_move(
+            &overlay,
+            &state_for_move,
+            x as f64,
+            y as f64,
+            width as f64,
+            height as f64,
+            PointerModifiers { control, meta },
+        );
     });
 
     let weak_overlay = overlay.as_weak();
     let state_for_up = selection.clone();
-    overlay.on_pointer_up(move |x, y, width, height| {
+    overlay.on_pointer_up(move |button, x, y, width, height| {
         let Some(overlay) = weak_overlay.upgrade() else {
             return;
         };
-        if state_for_up
-            .geometry
-            .lock()
-            .expect("selection geometry lock")
-            .is_active()
-        {
-            finish_selection_gesture(
-                &overlay,
-                &state_for_up,
-                x as f64,
-                y as f64,
-                width as f64,
-                height as f64,
-            );
-            return;
-        }
-        if state_for_up
-            .current_transform(width as f64, height as f64)
-            .is_none()
-        {
-            return;
-        }
-        if state_for_up
-            .text_position
-            .lock()
-            .expect("text position lock")
-            .is_some()
-        {
-            return;
-        }
-        let crop = state_for_up
-            .crop
-            .lock()
-            .expect("selected crop lock")
-            .clone();
-        let bounds = *state_for_up.bounds.lock().expect("selection bounds lock");
-        let (Some(crop), Some(bounds)) = (crop, bounds) else {
-            return;
-        };
-        let Ok(Some(point)) = annotation_point(x as f64, y as f64, bounds, &crop) else {
-            return;
-        };
-        {
-            let mut guard = state_for_up.editor.lock().expect("annotation editor lock");
-            if let Some(editor) = guard.as_mut().filter(|editor| editor.is_drawing()) {
-                editor.update(point);
-                let style = editor.active_stroke_style();
-                if let Err(error) = editor.finish(style, crop.width(), crop.height()) {
-                    log::warn!("Could not finish annotation: {error}");
-                }
-            } else {
-                return;
-            }
-        }
-        if let Err(error) =
-            refresh_annotation_preview(&overlay, &state_for_up.crop, &state_for_up.editor)
-        {
-            log::warn!("Could not render annotation preview: {error}");
-        }
+        handle_canvas_pointer_up(
+            &overlay,
+            &state_for_up,
+            map_pointer_button(button),
+            x as f64,
+            y as f64,
+            width as f64,
+            height as f64,
+        );
     });
 
     let weak_overlay = overlay.as_weak();
@@ -2457,74 +3306,73 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         };
         let width = f64::from(overlay.get_frame_viewport_width());
         let height = f64::from(overlay.get_frame_viewport_height());
-        cancel_selection_gesture(&overlay, &state_for_pointer_cancel, width, height);
-        let cancelled = {
-            let mut guard = state_for_pointer_cancel
-                .editor
-                .lock()
-                .expect("annotation editor lock");
-            if let Some(editor) = guard.as_mut().filter(|editor| editor.is_drawing()) {
-                editor.cancel_draft();
-                true
-            } else {
-                false
-            }
+        cancel_active_pointer_interaction(&overlay, &state_for_pointer_cancel, width, height);
+    });
+
+    let weak_overlay = overlay.as_weak();
+    let state_for_ctrl_change = selection.clone();
+    overlay.on_control_modifier_changed(move |held| {
+        let Some(overlay) = weak_overlay.upgrade() else {
+            return;
         };
-        if cancelled {
-            if let Err(error) = refresh_annotation_preview(
-                &overlay,
-                &state_for_pointer_cancel.crop,
-                &state_for_pointer_cancel.editor,
-            ) {
-                log::warn!(
-                    "Could not restore annotation preview after pointer cancellation: {error}"
-                );
-            }
-        }
+        refresh_hover_cursor_from_last_pointer(
+            &overlay,
+            &state_for_ctrl_change,
+            PointerModifiers {
+                control: held,
+                meta: held,
+            },
+        );
     });
 
     let weak_overlay = overlay.as_weak();
     let state_for_crop_selection = selection.clone();
-    overlay.on_crop_selection_pointer_event(move |kind, x, y, width, height| {
-        let Some(overlay) = weak_overlay.upgrade() else {
-            return;
-        };
-        let (x, y, width, height) = (x as f64, y as f64, width as f64, height as f64);
-        match kind {
-            PointerEventKind::Down => {
-                if let Err(error) = begin_selection_gesture(
+    overlay.on_crop_selection_pointer_event(
+        move |kind, button, x, y, width, height, control, meta| {
+            let Some(overlay) = weak_overlay.upgrade() else {
+                return;
+            };
+            let (x, y, width, height) = (x as f64, y as f64, width as f64, height as f64);
+            let modifiers = PointerModifiers { control, meta };
+            match kind {
+                PointerEventKind::Down => handle_canvas_pointer_down(
+                    &overlay,
+                    &state_for_crop_selection,
+                    map_pointer_button(button),
+                    x,
+                    y,
+                    width,
+                    height,
+                    modifiers,
+                ),
+                PointerEventKind::Move => handle_canvas_pointer_move(
                     &overlay,
                     &state_for_crop_selection,
                     x,
                     y,
                     width,
                     height,
-                ) {
-                    log::warn!("Could not begin crop selection gesture: {error}");
-                }
-            }
-            PointerEventKind::Move => {
-                if let Err(error) = update_selection_gesture(
+                    modifiers,
+                ),
+                PointerEventKind::Up => handle_canvas_pointer_up(
                     &overlay,
                     &state_for_crop_selection,
+                    map_pointer_button(button),
                     x,
                     y,
                     width,
                     height,
-                ) {
-                    log::warn!("Could not update adjustment gesture: {error}");
-                    cancel_selection_gesture(&overlay, &state_for_crop_selection, width, height);
-                }
+                ),
+                PointerEventKind::Cancel => cancel_active_pointer_interaction(
+                    &overlay,
+                    &state_for_crop_selection,
+                    width,
+                    height,
+                ),
+                _ => {}
             }
-            PointerEventKind::Up => {
-                finish_selection_gesture(&overlay, &state_for_crop_selection, x, y, width, height);
-            }
-            PointerEventKind::Cancel => {
-                cancel_selection_gesture(&overlay, &state_for_crop_selection, width, height);
-            }
-            _ => {}
-        }
-    });
+        },
+    );
 
     let weak_overlay = overlay.as_weak();
     let state_for_toolbar_drag = selection.clone();
@@ -2560,6 +3408,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 .as_mut()
                 .is_some_and(AnnotationEditor::clear_annotations);
             if cleared {
+                *state_for_clear
+                    .active_drag
+                    .lock()
+                    .expect("active pointer drag lock") = None;
+                overlay.set_active_drag_cursor(false);
+                overlay.set_hover_movable_annotation(false);
                 update_preview_if_possible(
                     &overlay,
                     &state_for_clear.crop,
@@ -2611,13 +3465,31 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         {
             return;
         }
-        if let Some(editor) = editor_slot.lock().expect("annotation editor lock").as_mut() {
-            editor.select_tool(tool);
-            if let Some(overlay) = weak_overlay.upgrade() {
-                sync_annotation_controls(&overlay, editor);
-                overlay.set_selected_tool(index);
-                overlay.invoke_focus_selection();
+        let updated = {
+            if let Some(editor) = editor_slot.lock().expect("annotation editor lock").as_mut() {
+                editor.select_tool(tool);
+                if let Some(overlay) = weak_overlay.upgrade() {
+                    sync_annotation_controls(&overlay, editor);
+                    overlay.set_selected_tool(index);
+                    overlay.invoke_focus_selection();
+                    Some(overlay)
+                } else {
+                    None
+                }
+            } else {
+                None
             }
+        };
+        if let Some(overlay) = updated {
+            let ctrl = overlay.get_control_held();
+            refresh_hover_cursor_from_last_pointer(
+                &overlay,
+                &state_for_tool_selection,
+                PointerModifiers {
+                    control: ctrl,
+                    meta: ctrl,
+                },
+            );
         }
     });
 
@@ -2627,18 +3499,32 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let Some(overlay) = weak_overlay.upgrade() else {
             return;
         };
-        let mut guard = state_for_shape_cycle
-            .editor
-            .lock()
-            .expect("annotation editor lock");
-        let Some(editor) = guard.as_mut() else {
-            return;
+        let updated = {
+            let mut guard = state_for_shape_cycle
+                .editor
+                .lock()
+                .expect("annotation editor lock");
+            let Some(editor) = guard.as_mut() else {
+                return;
+            };
+            let tool = editor.active_tool().next_shape();
+            editor.select_tool(tool);
+            sync_annotation_controls(&overlay, editor);
+            overlay.set_selected_tool(tool.ui_index());
+            overlay.invoke_focus_selection();
+            true
         };
-        let tool = editor.active_tool().next_shape();
-        editor.select_tool(tool);
-        sync_annotation_controls(&overlay, editor);
-        overlay.set_selected_tool(tool.ui_index());
-        overlay.invoke_focus_selection();
+        if updated {
+            let ctrl = overlay.get_control_held();
+            refresh_hover_cursor_from_last_pointer(
+                &overlay,
+                &state_for_shape_cycle,
+                PointerModifiers {
+                    control: ctrl,
+                    meta: ctrl,
+                },
+            );
+        }
     });
 
     let weak_overlay = overlay.as_weak();
@@ -2852,6 +3738,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         };
         match result {
             Ok(_) => {
+                if let Some(editor) = state_for_text
+                    .editor
+                    .lock()
+                    .expect("annotation editor lock")
+                    .as_mut()
+                {
+                    editor.sync_active_text_size_from_level();
+                    sync_annotation_controls(&overlay, editor);
+                }
                 state_for_text.clear_text_interaction();
                 overlay.set_text_entry_visible(false);
                 overlay.set_text_entry_value(String::new().into());
@@ -2879,6 +3774,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             .as_mut()
         {
             editor.cancel_text_draft();
+            editor.sync_active_text_size_from_level();
+            if let Some(overlay) = weak_overlay.upgrade() {
+                sync_annotation_controls(&overlay, editor);
+            }
         }
         state_for_cancel_text.clear_text_interaction();
         if let Some(overlay) = weak_overlay.upgrade() {
@@ -3178,6 +4077,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             return;
         };
         match overlay_shortcut(key.as_str(), control, shift, text_editor_active) {
+            Some(OverlayShortcut::Undo) => overlay.invoke_undo_annotation(),
+            Some(OverlayShortcut::Redo) => overlay.invoke_redo_annotation(),
             Some(OverlayShortcut::Copy) => overlay.invoke_copy_image(),
             Some(OverlayShortcut::SaveDefault) => overlay.invoke_save_default_png(),
             Some(OverlayShortcut::SaveAs) => overlay.invoke_save_png(),
@@ -3199,6 +4100,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     {
         let weak_overlay = overlay.as_weak();
         let weak_settings = settings_window.as_weak();
+        let weak_about = about_window.as_weak();
         let settings_for_tray = application_settings.clone();
         let startup_hotkey = application_settings
             .lock()
@@ -3209,6 +4111,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             move |command: TrayCommand| {
                 let weak_overlay = weak_overlay.clone();
                 let weak_settings = weak_settings.clone();
+                let weak_about = weak_about.clone();
                 let settings_for_tray = settings_for_tray.clone();
                 platform::trace_event(&format!(
                     "tray.command.dispatch_to_slint command={command:?}"
@@ -3241,8 +4144,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                                     );
                                     settings_window.set_notifications_enabled(settings.notifications_enabled);
                                 }
+                                match platform::windows_startup::is_startup_enabled() {
+                                    Ok(enabled) => settings_window.set_startup_enabled(enabled),
+                                    Err(error) => {
+                                        settings_window.set_startup_enabled(false);
+                                        settings_window.set_settings_message(
+                                            format!("Could not read the Windows startup registration: {error}").into(),
+                                        );
+                                    }
+                                }
                                 settings_window.set_shortcut_recording(false);
-                                let background_ready = match platform::windows::prepare_settings_window(settings_window.window()) {
+                                let background_ready = match platform::windows::prepare_window_background(settings_window.window()) {
                                     Ok(()) => true,
                                     Err(error) => {
                                         log::warn!("Settings native window was not ready before show: {error}");
@@ -3255,7 +4167,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                                         format!("Could not open Settings: {error}").into(),
                                     );
                                 } else {
-                                    let activation_ready = match platform::windows::activate_settings_window(settings_window.window()) {
+                                    settings_window.window().request_redraw();
+                                    schedule_window_reveal(settings_window.as_weak());
+                                    let activation_ready = match platform::windows::activate_window(settings_window.window()) {
                                         Ok(()) => true,
                                         Err(error) => {
                                             log::warn!("Could not activate Settings immediately: {error}");
@@ -3267,18 +4181,61 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                                     slint::Timer::single_shot(std::time::Duration::ZERO, move || {
                                         if let Some(settings_window) = weak_settings.upgrade() {
                                             if !background_ready {
-                                                if let Err(error) = platform::windows::prepare_settings_window(settings_window.window()) {
+                                                if let Err(error) = platform::windows::prepare_window_background(settings_window.window()) {
                                                     log::warn!("Could not initialize the Settings background: {error}");
                                                 }
                                             }
                                             if !activation_ready {
-                                                if let Err(error) = platform::windows::activate_settings_window(settings_window.window()) {
+                                                if let Err(error) = platform::windows::activate_window(settings_window.window()) {
                                                     log::warn!("Could not bring Settings to the foreground: {error}");
                                                     settings_window.set_settings_message(error.into());
                                                 }
                                             }
                                         }
                                     });
+                                    }
+                                }
+                            }
+                        }
+                        AppAction::OpenAbout => {
+                            platform::trace_event("tray.action.open_about");
+                            if let Some(about_window) = weak_about.upgrade() {
+                                let background_ready = match platform::windows::prepare_window_background(about_window.window()) {
+                                    Ok(()) => true,
+                                    Err(error) => {
+                                        log::warn!("About native window was not ready before show: {error}");
+                                        false
+                                    }
+                                };
+                                about_window.window().set_minimized(false);
+                                if let Err(error) = about_window.show() {
+                                    log::warn!("Could not open About Carambola: {error}");
+                                } else {
+                                    about_window.window().request_redraw();
+                                    schedule_window_reveal(about_window.as_weak());
+                                    let activation_ready = match platform::windows::activate_window(about_window.window()) {
+                                        Ok(()) => true,
+                                        Err(error) => {
+                                            log::warn!("Could not activate About Carambola immediately: {error}");
+                                            false
+                                        }
+                                    };
+                                    if !background_ready || !activation_ready {
+                                        let weak_about = about_window.as_weak();
+                                        slint::Timer::single_shot(std::time::Duration::ZERO, move || {
+                                            if let Some(about_window) = weak_about.upgrade() {
+                                                if !background_ready {
+                                                    if let Err(error) = platform::windows::prepare_window_background(about_window.window()) {
+                                                        log::warn!("Could not initialize the About background: {error}");
+                                                    }
+                                                }
+                                                if !activation_ready {
+                                                    if let Err(error) = platform::windows::activate_window(about_window.window()) {
+                                                        log::warn!("Could not bring About Carambola to the foreground: {error}");
+                                                    }
+                                                }
+                                            }
+                                        });
                                     }
                                 }
                             }
@@ -3344,6 +4301,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     platform::trace_event(&format!(
         "main.event_loop.returned result={event_loop_result:?}"
     ));
+    #[cfg(target_os = "windows")]
+    platform::shutdown_notification_worker();
     event_loop_result?;
     platform::trace_event("main.after_event_loop");
     platform::trace_event("main.before_overlay_component_drop");
@@ -3353,6 +4312,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 #[cfg(test)]
 mod toolbar_layout_tests {
     use super::*;
+    use crate::core::selection::ResizeHandle;
 
     fn viewport(width: f64, height: f64) -> LogicalViewport {
         LogicalViewport { width, height }
@@ -3365,6 +4325,15 @@ mod toolbar_layout_tests {
             width,
             height,
         }
+    }
+
+    #[test]
+    fn toolbar_hides_only_while_resizing_a_selection() {
+        assert!(!toolbar_hidden_for_gesture(GestureKind::Create));
+        assert!(!toolbar_hidden_for_gesture(GestureKind::Move));
+        assert!(toolbar_hidden_for_gesture(GestureKind::Resize(
+            ResizeHandle::BottomRight
+        )));
     }
 
     #[test]
@@ -3496,18 +4465,42 @@ mod toolbar_layout_tests {
     }
 
     #[test]
-    fn crop_move_requires_control_without_changing_other_pointer_gestures() {
+    fn annotation_move_modifier_requires_control_without_changing_other_pointer_gestures() {
         #[cfg(not(target_os = "macos"))]
         {
-            assert!(crop_move_modifier(true, false));
-            assert!(!crop_move_modifier(false, true));
-            assert!(!crop_move_modifier(false, false));
+            assert!(PointerModifiers {
+                control: true,
+                meta: false
+            }
+            .is_annotation_move_modifier());
+            assert!(!PointerModifiers {
+                control: false,
+                meta: true
+            }
+            .is_annotation_move_modifier());
+            assert!(!PointerModifiers {
+                control: false,
+                meta: false
+            }
+            .is_annotation_move_modifier());
         }
         #[cfg(target_os = "macos")]
         {
-            assert!(crop_move_modifier(false, true));
-            assert!(!crop_move_modifier(true, false));
-            assert!(!crop_move_modifier(false, false));
+            assert!(PointerModifiers {
+                control: false,
+                meta: true
+            }
+            .is_annotation_move_modifier());
+            assert!(!PointerModifiers {
+                control: true,
+                meta: false
+            }
+            .is_annotation_move_modifier());
+            assert!(!PointerModifiers {
+                control: false,
+                meta: false
+            }
+            .is_annotation_move_modifier());
         }
     }
 
@@ -3515,6 +4508,319 @@ mod toolbar_layout_tests {
     fn text_editor_grows_for_multiline_input_and_caps_its_height() {
         assert_eq!(text_editor_visual_line_count("one line"), 1);
         assert_eq!(text_editor_visual_line_count("one\ntwo\nthree"), 3);
-        assert_eq!(text_editor_visual_line_count(&"x\n".repeat(12)), 6);
+        assert_eq!(text_editor_visual_line_count(&"x\n".repeat(12)), 5);
+    }
+
+    #[test]
+    fn overlay_slint_uses_default_size_1_and_compact_icon_only_text_editor_buttons() {
+        let slint = include_str!("../ui/overlay.slint");
+        assert!(
+            slint.contains("in property <int> annotation-size: 1;"),
+            "Slint overlay default annotation-size must be 1"
+        );
+        assert!(
+            slint.contains("@image-url(\"icons/check.svg\")"),
+            "Compact text editor must use Lucide check icon for Confirm"
+        );
+        assert!(
+            slint.contains("@image-url(\"icons/x.svg\")"),
+            "Compact text editor must use Lucide x icon for Cancel"
+        );
+        assert!(
+            slint.contains("tooltip: \"Confirm\";") && slint.contains("tooltip: \"Cancel\";"),
+            "Compact icon buttons must expose Confirm and Cancel tooltips for accessibility"
+        );
+        assert!(
+            !slint.contains("text: \"Confirm\";") && !slint.contains("text: \"Cancel\";"),
+            "Old text-labeled Confirm/Cancel buttons must be replaced with icon-only buttons"
+        );
+        assert!(
+            slint.contains("max(42px, min(114px"),
+            "Compact TextEdit must keep at least 42px height for Fluent internal chrome and visible viewport"
+        );
+    }
+
+    #[test]
+    fn deferred_text_focus_only_runs_for_an_active_editor() {
+        assert!(should_focus_text_entry(true, false));
+        assert!(!should_focus_text_entry(false, false));
+        assert!(!should_focus_text_entry(true, true));
+        assert!(!should_focus_text_entry(false, true));
+    }
+
+    #[test]
+    fn text_editor_provides_a_visible_viewport_and_accepts_unicode_and_multiline_input() {
+        i_slint_backend_testing::init_no_event_loop();
+        let overlay = OverlayPrototype::new().expect("create overlay test component");
+        overlay.show().expect("show overlay test component");
+        overlay
+            .window()
+            .dispatch_event(slint::platform::WindowEvent::WindowActiveChanged(true));
+        let weak_overlay = overlay.as_weak();
+        overlay.on_text_content_changed(move |text| {
+            if let Some(overlay) = weak_overlay.upgrade() {
+                overlay.set_text_entry_line_count(text_editor_visual_line_count(text.as_str()));
+            }
+        });
+
+        overlay.set_text_entry_visible(true);
+        overlay.invoke_request_text_entry_focus();
+        assert!(overlay.get_text_entry_input_focused());
+        assert!(
+            overlay.get_text_entry_input_viewport_height() > 0.0,
+            "TextEdit's inner viewport must be tall enough to receive and display input"
+        );
+
+        let type_text = |text: &str| {
+            for character in text.chars() {
+                let text: slint::SharedString = character.to_string().into();
+                overlay
+                    .window()
+                    .dispatch_event(slint::platform::WindowEvent::KeyPressed {
+                        text: text.clone(),
+                    });
+                overlay
+                    .window()
+                    .dispatch_event(slint::platform::WindowEvent::KeyReleased { text });
+            }
+        };
+        type_text("Carambola ığüşöç");
+        overlay
+            .window()
+            .dispatch_event(slint::platform::WindowEvent::KeyPressed {
+                text: slint::platform::Key::Return.into(),
+            });
+        type_text("second line");
+
+        assert_eq!(
+            overlay.get_text_entry_value().as_str(),
+            "Carambola ığüşöç\nsecond line"
+        );
+        assert!(overlay.get_text_entry_input_viewport_height() >= 36.0);
+    }
+
+    #[test]
+    fn ctrl_z_and_ctrl_y_dispatch_undo_and_redo_without_hijacking_text_editor() {
+        use std::sync::atomic::AtomicUsize;
+
+        i_slint_backend_testing::init_no_event_loop();
+        let overlay = OverlayPrototype::new().expect("create overlay test component");
+        overlay.show().expect("show overlay test component");
+        overlay
+            .window()
+            .dispatch_event(slint::platform::WindowEvent::WindowActiveChanged(true));
+
+        let undo_count = Arc::new(AtomicUsize::new(0));
+        let redo_count = Arc::new(AtomicUsize::new(0));
+        let undo_counter = Arc::clone(&undo_count);
+        let redo_counter = Arc::clone(&redo_count);
+        overlay.on_undo_annotation(move || {
+            undo_counter.fetch_add(1, Ordering::SeqCst);
+        });
+        overlay.on_redo_annotation(move || {
+            redo_counter.fetch_add(1, Ordering::SeqCst);
+        });
+        let weak_overlay = overlay.as_weak();
+        overlay.on_overlay_shortcut_requested(move |key, control, shift, text_editor_active| {
+            let Some(overlay) = weak_overlay.upgrade() else {
+                return;
+            };
+            match overlay_shortcut(key.as_str(), control, shift, text_editor_active) {
+                Some(OverlayShortcut::Undo) => overlay.invoke_undo_annotation(),
+                Some(OverlayShortcut::Redo) => overlay.invoke_redo_annotation(),
+                Some(OverlayShortcut::Copy) => overlay.invoke_copy_image(),
+                Some(OverlayShortcut::SaveDefault) => overlay.invoke_save_default_png(),
+                Some(OverlayShortcut::SaveAs) => overlay.invoke_save_png(),
+                None => {}
+            }
+        });
+
+        overlay.set_annotation_mode(true);
+        overlay.set_selection_width(300.0);
+        overlay.set_selection_height(200.0);
+        overlay.set_text_entry_visible(false);
+        overlay.invoke_focus_selection();
+
+        let send_ctrl = |key: &str| {
+            let ctrl: slint::SharedString = slint::platform::Key::Control.into();
+            let text: slint::SharedString = key.into();
+            overlay
+                .window()
+                .dispatch_event(slint::platform::WindowEvent::KeyPressed { text: ctrl.clone() });
+            overlay
+                .window()
+                .dispatch_event(slint::platform::WindowEvent::KeyPressed { text: text.clone() });
+            overlay
+                .window()
+                .dispatch_event(slint::platform::WindowEvent::KeyReleased { text });
+            overlay
+                .window()
+                .dispatch_event(slint::platform::WindowEvent::KeyReleased { text: ctrl });
+        };
+
+        send_ctrl("z");
+        assert_eq!(undo_count.load(Ordering::SeqCst), 1);
+        assert_eq!(redo_count.load(Ordering::SeqCst), 0);
+
+        send_ctrl("y");
+        assert_eq!(undo_count.load(Ordering::SeqCst), 1);
+        assert_eq!(redo_count.load(Ordering::SeqCst), 1);
+
+        // While the text editor input holds focus, Ctrl+Z / Ctrl+Y belong to TextEdit.
+        overlay.set_text_entry_visible(true);
+        overlay.invoke_request_text_entry_focus();
+        assert!(overlay.get_text_entry_input_focused());
+        send_ctrl("z");
+        send_ctrl("y");
+        assert_eq!(undo_count.load(Ordering::SeqCst), 1);
+        assert_eq!(redo_count.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn annotation_add_and_delete_record_history_and_round_trip_undo_redo() {
+        let mut editor = AnnotationEditor::default();
+        let style = editor.active_stroke_style();
+
+        editor.select_tool(AnnotationTool::Rectangle);
+        editor.begin(ImagePoint { x: 10.0, y: 10.0 });
+        editor.update(ImagePoint { x: 120.0, y: 80.0 });
+        assert!(editor.finish(style, 400, 300).unwrap());
+        assert_eq!(editor.document().len(), 1);
+        assert!(editor.can_undo());
+        assert!(!editor.can_redo());
+
+        editor.select_tool(AnnotationTool::Arrow);
+        editor.begin(ImagePoint { x: 20.0, y: 20.0 });
+        editor.update(ImagePoint { x: 200.0, y: 150.0 });
+        assert!(editor.finish(style, 400, 300).unwrap());
+        assert_eq!(editor.document().len(), 2);
+
+        assert!(editor.delete_last());
+        assert_eq!(editor.document().len(), 1);
+
+        assert!(editor.undo());
+        assert_eq!(editor.document().len(), 2);
+        assert!(editor.can_redo());
+
+        assert!(editor.undo());
+        assert_eq!(editor.document().len(), 1);
+
+        assert!(editor.undo());
+        assert!(editor.document().is_empty());
+        assert!(!editor.can_undo());
+
+        assert!(editor.redo());
+        assert!(editor.redo());
+        assert_eq!(editor.document().len(), 2);
+        assert!(editor.redo());
+        assert_eq!(editor.document().len(), 1);
+        assert!(!editor.can_redo());
+    }
+
+    #[test]
+    fn copy_and_save_notification_dispatch_respects_result_and_enabled_setting() {
+        let frame = CapturedFrame::new(4, 4, vec![255; 64]).unwrap();
+
+        let copy_msg = export_notification(&Ok::<(), &str>(()), ExportKind::Copy)
+            .expect("successful copy must produce a notification message");
+        assert_eq!(copy_msg, "Screenshot copied");
+        let copy_pending = Some(PendingScreenshotNotification {
+            message: copy_msg.to_owned(),
+            preview: frame.clone(),
+            owner_hwnd: 0,
+            enabled: true,
+        });
+        assert!(copy_pending.filter(|item| item.enabled).is_some());
+
+        let save_msg = export_notification(&Ok::<(), &str>(()), ExportKind::Save)
+            .expect("successful save must produce a notification message");
+        assert_eq!(save_msg, "Screenshot saved");
+        let save_disabled = Some(PendingScreenshotNotification {
+            message: save_msg.to_owned(),
+            preview: frame,
+            owner_hwnd: 0,
+            enabled: false,
+        });
+        assert!(save_disabled.filter(|item| item.enabled).is_none());
+
+        assert_eq!(
+            export_notification(&Err::<(), _>("clipboard busy"), ExportKind::Copy),
+            None
+        );
+        assert_eq!(
+            export_notification(&Err::<(), _>("disk full"), ExportKind::Save),
+            None
+        );
+    }
+
+    #[test]
+    fn settings_updater_availability_and_about_window_preserve_expected_behavior() {
+        i_slint_backend_testing::init_no_event_loop();
+        let settings = SettingsPrototype::new().expect("create settings test component");
+        assert!(
+            !settings.get_updater_supported(),
+            "Settings must not expose the update check button by default"
+        );
+        assert!(
+            i_slint_backend_testing::ElementHandle::find_by_element_id(
+                &settings,
+                "SettingsPrototype::updater-button"
+            )
+            .next()
+            .is_none(),
+            "Check updates must stay invisible when the updater is unsupported"
+        );
+
+        let update_requested = std::rc::Rc::new(std::cell::Cell::new(false));
+        let update_requested_for_callback = update_requested.clone();
+        settings.on_check_for_updates(move || {
+            update_requested_for_callback.set(true);
+        });
+        settings.set_updater_supported(true);
+        assert!(settings.get_updater_supported());
+        let update_button = i_slint_backend_testing::ElementHandle::find_by_element_id(
+            &settings,
+            "SettingsPrototype::updater-button",
+        )
+        .next()
+        .expect("Check updates button must be visible when the updater is supported");
+        update_button.invoke_accessible_default_action();
+        assert!(
+            update_requested.get(),
+            "Check updates button must invoke the update-check callback"
+        );
+
+        let about = AboutPrototype::new().expect("create about test component");
+        about.set_app_version(env!("CARGO_PKG_VERSION").into());
+        assert_eq!(about.get_app_version().as_str(), env!("CARGO_PKG_VERSION"));
+        about.show().expect("show about test component");
+        about.hide().expect("hide about test component");
+        about.show().expect("show about test component again");
+        about.hide().expect("hide about test component again");
+    }
+
+    #[test]
+    fn about_window_prepares_native_background_before_show() {
+        let source = include_str!("main.rs");
+        let branch = source
+            .split("AppAction::OpenAbout =>")
+            .nth(1)
+            .expect("About action branch must exist")
+            .split("AppAction::Quit =>")
+            .next()
+            .expect("About action branch must end before Quit");
+        let prepare = branch
+            .find("prepare_window_background(about_window.window())")
+            .expect("About window must prepare its native background");
+        let show = branch
+            .find("about_window.show()")
+            .expect("About window must be shown");
+        let reveal = branch
+            .find("schedule_window_reveal(about_window.as_weak())")
+            .expect("About window must defer its reveal until content is rendered");
+        assert!(
+            prepare < show && show < reveal,
+            "About window must prepare before show and reveal after content is rendered"
+        );
     }
 }

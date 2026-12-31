@@ -1,8 +1,9 @@
-import { TextEdit } from "std-widgets.slint";
+import { AboutSlint, Palette, TextEdit } from "std-widgets.slint";
 
 component SelectionHandle inherits Rectangle {
     in property <MouseCursor> handle-cursor: MouseCursor.default;
-    callback gesture-pointer-event(PointerEventKind, float, float);
+    in property <bool> drag-cursor-override: false;
+    callback gesture-pointer-event(PointerEventKind, PointerEventButton, float, float, bool, bool);
     width: 10px;
     height: 10px;
     background: #f8fafc;
@@ -10,11 +11,115 @@ component SelectionHandle inherits Rectangle {
     border-width: 2px;
     border-radius: 2px;
     TouchArea {
-        mouse-cursor: root.handle-cursor;
+        mouse-cursor: root.drag-cursor-override ? move : root.handle-cursor;
         pointer-event(event) => {
-            if ((event.kind != PointerEventKind.down && event.kind != PointerEventKind.up) || event.button == PointerEventButton.left) {
-                root.gesture-pointer-event(event.kind, (root.x + self.mouse-x) / 1px, (root.y + self.mouse-y) / 1px);
+            if ((event.kind != PointerEventKind.down && event.kind != PointerEventKind.up)
+                || event.button == PointerEventButton.left
+                || event.button == PointerEventButton.middle) {
+                root.gesture-pointer-event(
+                    event.kind,
+                    event.button,
+                    (root.x + self.mouse-x) / 1px,
+                    (root.y + self.mouse-y) / 1px,
+                    event.modifiers.control,
+                    event.modifiers.meta
+                );
             }
+        }
+    }
+}
+
+component CompactStyleButton inherits Rectangle {
+    in property <string> label;
+    in property <string> tooltip;
+    in property <bool> active: false;
+    in property <bool> bold-label: false;
+    in property <bool> italic-label: false;
+    callback clicked();
+    height: 24px;
+    border-radius: 4px;
+    accessible-role: button;
+    accessible-label: root.tooltip;
+    background: area.pressed
+        ? (root.active ? #075985 : #1e293b)
+        : area.has-hover
+            ? (root.active ? #0284c7 : #475569)
+            : (root.active ? #0369a1 : #1e293b);
+    border-color: root.active ? #38bdf8 : #334155;
+    border-width: 1px;
+
+    Text {
+        text: root.label;
+        color: #f8fafc;
+        font-size: 10px;
+        font-weight: root.bold-label ? 700 : 500;
+        font-italic: root.italic-label;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+
+    area := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+component CompactActionButton inherits Rectangle {
+    in property <image> icon;
+    in property <string> tooltip;
+    in property <bool> enabled: true;
+    in property <color> base-color: #334155;
+    in property <color> hover-color: #475569;
+    in property <color> pressed-color: #1e293b;
+    in property <color> icon-color: #f8fafc;
+    callback clicked();
+    width: 24px;
+    height: 24px;
+    border-radius: 4px;
+    accessible-role: button;
+    accessible-label: root.tooltip;
+    background: !root.enabled
+        ? root.base-color
+        : area.pressed
+            ? root.pressed-color
+            : area.has-hover
+                ? root.hover-color
+                : root.base-color;
+    opacity: root.enabled ? 1.0 : 0.42;
+
+    Image {
+        x: 5px;
+        y: 5px;
+        width: root.width - 10px;
+        height: root.height - 10px;
+        source: root.icon;
+        image-fit: contain;
+        colorize: root.icon-color;
+    }
+
+    area := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: root.enabled ? pointer : default;
+        clicked => { root.clicked(); }
+    }
+
+    Rectangle {
+        visible: area.has-hover && root.enabled && root.tooltip != "";
+        x: min(parent.width - self.width, max(-80px, (parent.width - self.width) / 2));
+        y: -22px;
+        width: tooltip-label.preferred-width + 10px;
+        height: 18px;
+        background: #020617ee;
+        border-color: #475569;
+        border-width: 1px;
+        border-radius: 3px;
+
+        tooltip-label := Text {
+            text: root.tooltip;
+            color: #f8fafc;
+            font-size: 9px;
+            horizontal-alignment: center;
+            vertical-alignment: center;
         }
     }
 }
@@ -49,7 +154,7 @@ component ToolbarIconButton inherits Rectangle {
 }
 
 export component OverlayPrototype inherits Window {
-    title: "Carambola screenshot selection";
+    title: "Carambola";
     in property <length> frame-viewport-width: 1280px;
     in property <length> frame-viewport-height: 720px;
     width: root.frame-viewport-width;
@@ -64,8 +169,11 @@ export component OverlayPrototype inherits Window {
     in property <length> selection-width: 0px;
     in property <length> selection-height: 0px;
     in property <bool> annotation-mode: false;
+    in property <bool> toolbar-resize-active: false;
     in property <bool> overlay-closing: false;
     in-out property <bool> control-held: false;
+    in-out property <bool> hover-movable-annotation: false;
+    in-out property <bool> active-drag-cursor: false;
     in-out property <color> fade-cover-color: #00000000;
     in-out property <bool> fade-animation-enabled: true;
     in-out property <float> content-opacity: 1.0;
@@ -88,20 +196,23 @@ export component OverlayPrototype inherits Window {
     in property <bool> text-entry-visible: false;
     in property <bool> text-entry-existing: false;
     in property <bool> text-entry-awaiting-position: false;
+    out property <bool> text-entry-input-focused: text-input.has-focus;
+    out property <length> text-entry-input-viewport-height: text-input.visible-height;
     in property <string> text-entry-message: "";
     in-out property <string> text-entry-value: "";
     in property <int> text-entry-line-count: 1;
     in property <length> text-entry-x: 0px;
     in property <length> text-entry-y: 0px;
-    in property <int> annotation-size: 3;
+    in property <int> annotation-size: 1;
     in-out property <bool> size-menu-open: false;
     in-out property <int> annotation-color-index: 0;
     in-out property <bool> color-palette-open: false;
     in-out property <bool> text-bold: false;
     in-out property <bool> text-italic: false;
     in-out property <int> text-alignment: 0;
-    out property <length> text-entry-content-height: max(24px, min(116px, root.text-entry-line-count * 18px));
-    out property <length> text-entry-panel-height: root.text-entry-awaiting-position ? 96px : 78px + root.text-entry-content-height + (root.text-entry-message == "" ? 0px : 14px);
+    // Fluent TextEdit reserves 12px above and below its input viewport.
+    out property <length> text-entry-content-height: max(42px, min(114px, 24px + root.text-entry-line-count * 18px));
+    out property <length> text-entry-panel-height: root.text-entry-awaiting-position ? 64px : 41px + root.text-entry-content-height + (root.text-entry-message == "" ? 0px : 16px);
     in property <bool> can-undo: false;
     in property <bool> can-redo: false;
     in property <bool> can-clear-annotations: false;
@@ -110,11 +221,12 @@ export component OverlayPrototype inherits Window {
     in property <bool> ocr-in-progress: false;
     in property <string> export-status: "";
 
-    callback pointer-down(float, float, float, float, bool, bool);
-    callback pointer-move(float, float, float, float);
-    callback pointer-up(float, float, float, float);
+    callback pointer-down(PointerEventButton, float, float, float, float, bool, bool);
+    callback pointer-move(float, float, float, float, bool, bool);
+    callback pointer-up(PointerEventButton, float, float, float, float);
     callback pointer-cancel();
-    callback crop-selection-pointer-event(PointerEventKind, float, float, float, float);
+    callback control-modifier-changed(bool);
+    callback crop-selection-pointer-event(PointerEventKind, PointerEventButton, float, float, float, float, bool, bool);
     callback toolbar-pointer-event(PointerEventKind, float, float, float, float);
     callback cycle-shape-tool();
     callback annotation-color-changed(int);
@@ -127,6 +239,7 @@ export component OverlayPrototype inherits Window {
     callback tool-selected(int);
     callback submit-text(string);
     callback cancel-text();
+    callback request-text-entry-focus();
     callback text-content-changed(string);
     callback text-style-changed(bool, bool, int);
     callback request-text-reposition();
@@ -140,6 +253,7 @@ export component OverlayPrototype inherits Window {
     callback request-capture();
 
     focus-selection => { escape-scope.focus(); }
+    request-text-entry-focus => { text-input.focus(); }
 
     changed visible => {
         if (self.visible) {
@@ -150,6 +264,13 @@ export component OverlayPrototype inherits Window {
     changed text-entry-visible => {
         if (self.text-entry-visible) { root.control-held = false; text-input.focus(); }
         else { escape-scope.focus(); }
+    }
+
+    changed text-entry-awaiting-position => {
+        if (root.text-entry-visible) {
+            if (self.text-entry-awaiting-position) { escape-scope.focus(); }
+            else { text-input.focus(); }
+        }
     }
 
     Image {
@@ -197,32 +318,55 @@ export component OverlayPrototype inherits Window {
         width: parent.width;
         height: parent.height;
         // Keep the fullscreen capture surface's cursor explicit and visible
-        // across the hidden-window -> overlay focus transition.
-        mouse-cursor: root.control-held
-            && self.mouse-x >= root.selection-x
-            && self.mouse-x <= root.selection-x + root.selection-width
-            && self.mouse-y >= root.selection-y
-            && self.mouse-y <= root.selection-y + root.selection-height
-            ? move : crosshair;
+        // across the hidden-window -> overlay focus transition. Show a move
+        // cursor while hovering a movable annotation or actively dragging.
+        mouse-cursor: root.active-drag-cursor || root.hover-movable-annotation ? move : crosshair;
         pointer-event(event) => {
             if (event.kind == PointerEventKind.move || event.kind == PointerEventKind.down) {
-                root.control-held = event.modifiers.control || event.modifiers.meta;
+                if ((event.modifiers.control || event.modifiers.meta) != root.control-held) {
+                    root.control-held = event.modifiers.control || event.modifiers.meta;
+                    root.control-modifier-changed(root.control-held);
+                }
             }
-            if (event.kind == PointerEventKind.down && event.button == PointerEventButton.left) {
-                root.pointer-down(self.mouse-x / 1px, self.mouse-y / 1px, root.width / 1px, root.height / 1px, event.modifiers.control, event.modifiers.meta);
-            } else if (event.kind == PointerEventKind.up && event.button == PointerEventButton.left) {
-                root.pointer-up(self.mouse-x / 1px, self.mouse-y / 1px, root.width / 1px, root.height / 1px);
+            if (event.kind == PointerEventKind.down
+                && (event.button == PointerEventButton.left || event.button == PointerEventButton.middle)) {
+                root.pointer-down(
+                    event.button,
+                    self.mouse-x / 1px,
+                    self.mouse-y / 1px,
+                    root.width / 1px,
+                    root.height / 1px,
+                    event.modifiers.control,
+                    event.modifiers.meta
+                );
+            } else if (event.kind == PointerEventKind.up
+                && (event.button == PointerEventButton.left || event.button == PointerEventButton.middle)) {
+                root.pointer-up(
+                    event.button,
+                    self.mouse-x / 1px,
+                    self.mouse-y / 1px,
+                    root.width / 1px,
+                    root.height / 1px
+                );
             } else if (event.kind == PointerEventKind.cancel) {
                 root.pointer-cancel();
             } else if (event.kind == PointerEventKind.move) {
-                root.pointer-move(self.mouse-x / 1px, self.mouse-y / 1px, root.width / 1px, root.height / 1px);
+                root.pointer-move(
+                    self.mouse-x / 1px,
+                    self.mouse-y / 1px,
+                    root.width / 1px,
+                    root.height / 1px,
+                    event.modifiers.control,
+                    event.modifiers.meta
+                );
             }
         }
     }
 
     // The frame is not a parent of these handles, so their outer halves stay
-    // visible outside the selection border. Ctrl+drag inside the crop moves it
-    // while ordinary drags remain available to annotation tools.
+    // visible outside the selection border. Middle-drag moves the crop while
+    // Ctrl+left-drag moves annotation components and left-drag on handles
+    // resizes the selection.
     Rectangle {
         width: parent.width;
         height: parent.height;
@@ -234,49 +378,73 @@ export component OverlayPrototype inherits Window {
             x: root.selection-x + root.selection-width / 2 - 5px;
             y: root.selection-y - 5px;
             handle-cursor: ns-resize;
-            gesture-pointer-event(kind, x, y) => { root.crop-selection-pointer-event(kind, x, y, root.width / 1px, root.height / 1px); }
+            drag-cursor-override: root.active-drag-cursor;
+            gesture-pointer-event(kind, button, x, y, ctrl, meta) => {
+                root.crop-selection-pointer-event(kind, button, x, y, root.width / 1px, root.height / 1px, ctrl, meta);
+            }
         }
         SelectionHandle {
             x: root.selection-x + root.selection-width - 5px;
             y: root.selection-y + root.selection-height / 2 - 5px;
             handle-cursor: ew-resize;
-            gesture-pointer-event(kind, x, y) => { root.crop-selection-pointer-event(kind, x, y, root.width / 1px, root.height / 1px); }
+            drag-cursor-override: root.active-drag-cursor;
+            gesture-pointer-event(kind, button, x, y, ctrl, meta) => {
+                root.crop-selection-pointer-event(kind, button, x, y, root.width / 1px, root.height / 1px, ctrl, meta);
+            }
         }
         SelectionHandle {
             x: root.selection-x + root.selection-width / 2 - 5px;
             y: root.selection-y + root.selection-height - 5px;
             handle-cursor: ns-resize;
-            gesture-pointer-event(kind, x, y) => { root.crop-selection-pointer-event(kind, x, y, root.width / 1px, root.height / 1px); }
+            drag-cursor-override: root.active-drag-cursor;
+            gesture-pointer-event(kind, button, x, y, ctrl, meta) => {
+                root.crop-selection-pointer-event(kind, button, x, y, root.width / 1px, root.height / 1px, ctrl, meta);
+            }
         }
         SelectionHandle {
             x: root.selection-x - 5px;
             y: root.selection-y + root.selection-height / 2 - 5px;
             handle-cursor: ew-resize;
-            gesture-pointer-event(kind, x, y) => { root.crop-selection-pointer-event(kind, x, y, root.width / 1px, root.height / 1px); }
+            drag-cursor-override: root.active-drag-cursor;
+            gesture-pointer-event(kind, button, x, y, ctrl, meta) => {
+                root.crop-selection-pointer-event(kind, button, x, y, root.width / 1px, root.height / 1px, ctrl, meta);
+            }
         }
         SelectionHandle {
             x: root.selection-x - 5px;
             y: root.selection-y - 5px;
             handle-cursor: nwse-resize;
-            gesture-pointer-event(kind, x, y) => { root.crop-selection-pointer-event(kind, x, y, root.width / 1px, root.height / 1px); }
+            drag-cursor-override: root.active-drag-cursor;
+            gesture-pointer-event(kind, button, x, y, ctrl, meta) => {
+                root.crop-selection-pointer-event(kind, button, x, y, root.width / 1px, root.height / 1px, ctrl, meta);
+            }
         }
         SelectionHandle {
             x: root.selection-x + root.selection-width - 5px;
             y: root.selection-y - 5px;
             handle-cursor: nesw-resize;
-            gesture-pointer-event(kind, x, y) => { root.crop-selection-pointer-event(kind, x, y, root.width / 1px, root.height / 1px); }
+            drag-cursor-override: root.active-drag-cursor;
+            gesture-pointer-event(kind, button, x, y, ctrl, meta) => {
+                root.crop-selection-pointer-event(kind, button, x, y, root.width / 1px, root.height / 1px, ctrl, meta);
+            }
         }
         SelectionHandle {
             x: root.selection-x + root.selection-width - 5px;
             y: root.selection-y + root.selection-height - 5px;
             handle-cursor: nwse-resize;
-            gesture-pointer-event(kind, x, y) => { root.crop-selection-pointer-event(kind, x, y, root.width / 1px, root.height / 1px); }
+            drag-cursor-override: root.active-drag-cursor;
+            gesture-pointer-event(kind, button, x, y, ctrl, meta) => {
+                root.crop-selection-pointer-event(kind, button, x, y, root.width / 1px, root.height / 1px, ctrl, meta);
+            }
         }
         SelectionHandle {
             x: root.selection-x - 5px;
             y: root.selection-y + root.selection-height - 5px;
             handle-cursor: nesw-resize;
-            gesture-pointer-event(kind, x, y) => { root.crop-selection-pointer-event(kind, x, y, root.width / 1px, root.height / 1px); }
+            drag-cursor-override: root.active-drag-cursor;
+            gesture-pointer-event(kind, button, x, y, ctrl, meta) => {
+                root.crop-selection-pointer-event(kind, button, x, y, root.width / 1px, root.height / 1px, ctrl, meta);
+            }
         }
     }
 
@@ -290,6 +458,8 @@ export component OverlayPrototype inherits Window {
         transform-scale-y: root.toolbar-scale * 100%;
         transform-origin: { x: 0px, y: 0px };
         visible: root.annotation-mode;
+        opacity: root.toolbar-resize-active ? 0.0 : 1.0;
+        animate opacity { duration: 140ms; easing: ease-in-out; enabled: root.fade-animation-enabled; }
         background: #0f172af2;
         border-color: #64748b;
         border-width: 1px;
@@ -487,97 +657,157 @@ export component OverlayPrototype inherits Window {
         }
     }
 
+    // Compact text annotation editor integrated with the annotation toolbar palette.
     Rectangle {
-        x: max(0px, min(root.text-entry-x, parent.width - 360px));
+        x: max(0px, min(root.text-entry-x, parent.width - min(260px, parent.width)));
         y: max(0px, min(root.text-entry-y, parent.height - min(root.text-entry-panel-height, parent.height)));
-        width: min(360px, parent.width);
+        width: min(260px, parent.width);
         height: min(root.text-entry-panel-height, parent.height);
         visible: root.text-entry-visible;
-        background: #111827ee;
+        background: #0f172af2;
         border-color: #64748b;
         border-width: 1px;
-        border-radius: 5px;
+        border-radius: 6px;
 
-        text-input := TextEdit {
-            x: 8px;
-            y: 8px;
-            width: parent.width - 16px;
+        // Absorb pointer events inside panel padding so canvas gestures never steal focus.
+        TouchArea { }
+
+        text-editor-scope := FocusScope {
+            x: 6px;
+            y: 6px;
+            width: parent.width - 12px;
             height: root.text-entry-content-height;
-            text <=> root.text-entry-value;
-            wrap: word-wrap;
-            font-size: 13px;
             visible: !root.text-entry-awaiting-position;
-            placeholder-text: "Enter text";
-            edited(text) => { root.text-content-changed(text); }
+            key-pressed(event) => {
+                if (event.text == Key.Escape) {
+                    root.cancel-text();
+                    accept
+                } else {
+                    reject
+                }
+            }
+
+            text-input := TextEdit {
+                x: 0px;
+                y: 0px;
+                width: parent.width;
+                height: parent.height;
+                text <=> root.text-entry-value;
+                wrap: word-wrap;
+                font-size: 13px;
+                placeholder-text: "Enter text";
+                edited(text) => { root.text-content-changed(text); }
+            }
         }
+
         Rectangle {
-            x: 8px;
-            y: 8px;
-            width: parent.width - 16px;
-            height: 36px;
+            x: 6px;
+            y: 6px;
+            width: parent.width - 12px;
+            height: 24px;
             visible: root.text-entry-awaiting-position;
-            background: #1f2937;
+            background: #1e293b;
+            border-radius: 4px;
             Text {
-                x: 8px;
-                y: 4px;
-                width: parent.width - 16px;
-                height: parent.height - 8px;
+                x: 6px;
+                y: 0px;
+                width: parent.width - 12px;
+                height: parent.height;
                 text: "Click the new text position in the selection.";
                 color: #e2e8f0;
-                font-size: 11px;
-                wrap: word-wrap;
+                font-size: 10px;
+                overflow: elide;
                 vertical-alignment: center;
             }
         }
-        Rectangle {
-            x: 8px; y: 12px + root.text-entry-content-height; width: 28px; height: 24px;
+
+        CompactStyleButton {
+            x: 6px;
+            y: 11px + root.text-entry-content-height;
+            width: 22px;
             visible: !root.text-entry-awaiting-position;
-            background: root.text-bold ? #0369a1 : #334155;
-            border-radius: 3px;
-            Text { text: "B"; color: white; font-size: 11px; font-weight: 700; horizontal-alignment: center; vertical-alignment: center; }
-            TouchArea {
-                mouse-cursor: pointer;
-                clicked => {
-                    root.text-bold = !root.text-bold;
-                    root.text-style-changed(root.text-bold, root.text-italic, root.text-alignment);
-                }
+            label: "B";
+            tooltip: "Bold";
+            active: root.text-bold;
+            bold-label: true;
+            clicked => {
+                root.text-bold = !root.text-bold;
+                root.text-style-changed(root.text-bold, root.text-italic, root.text-alignment);
+            }
+        }
+        CompactStyleButton {
+            x: 30px;
+            y: 11px + root.text-entry-content-height;
+            width: 22px;
+            visible: !root.text-entry-awaiting-position;
+            label: "I";
+            tooltip: "Italic";
+            active: root.text-italic;
+            italic-label: true;
+            clicked => {
+                root.text-italic = !root.text-italic;
+                root.text-style-changed(root.text-bold, root.text-italic, root.text-alignment);
             }
         }
         Rectangle {
-            x: 40px; y: 12px + root.text-entry-content-height; width: 28px; height: 24px;
+            x: 56px;
+            y: 14px + root.text-entry-content-height;
+            width: 1px;
+            height: 18px;
             visible: !root.text-entry-awaiting-position;
-            background: root.text-italic ? #0369a1 : #334155;
-            border-radius: 3px;
-            Text { text: "I"; color: white; font-size: 11px; font-italic: true; horizontal-alignment: center; vertical-alignment: center; }
-            TouchArea {
-                mouse-cursor: pointer;
-                clicked => {
-                    root.text-italic = !root.text-italic;
-                    root.text-style-changed(root.text-bold, root.text-italic, root.text-alignment);
-                }
+            background: #475569;
+        }
+        for alignment[i] in ["L", "C", "R"]: CompactStyleButton {
+            x: 61px + i * 22px;
+            y: 11px + root.text-entry-content-height;
+            width: 20px;
+            visible: !root.text-entry-awaiting-position;
+            label: alignment;
+            tooltip: i == 0 ? "Align left" : i == 1 ? "Align center" : "Align right";
+            active: root.text-alignment == i;
+            clicked => {
+                root.text-alignment = i;
+                root.text-style-changed(root.text-bold, root.text-italic, root.text-alignment);
             }
         }
-        for alignment[i] in ["L", "C", "R"]: Rectangle {
-            x: 76px + i * 27px;
-            y: 12px + root.text-entry-content-height;
-            width: 24px;
-            height: 24px;
-            visible: !root.text-entry-awaiting-position;
-            background: root.text-alignment == i ? #0369a1 : #334155;
-            border-radius: 3px;
-            Text { text: alignment; color: white; font-size: 10px; horizontal-alignment: center; vertical-alignment: center; }
-            TouchArea {
-                mouse-cursor: pointer;
-                clicked => {
-                    root.text-alignment = i;
-                    root.text-style-changed(root.text-bold, root.text-italic, root.text-alignment);
-                }
-            }
+
+        CompactActionButton {
+            x: parent.width - 86px;
+            y: root.text-entry-awaiting-position ? 34px : 11px + root.text-entry-content-height;
+            visible: root.text-entry-existing;
+            icon: @image-url("icons/move.svg");
+            tooltip: root.text-entry-awaiting-position ? "Cancel move" : "Move text";
+            base-color: root.text-entry-awaiting-position ? #0369a1 : #334155;
+            hover-color: root.text-entry-awaiting-position ? #0284c7 : #475569;
+            pressed-color: root.text-entry-awaiting-position ? #075985 : #1e293b;
+            clicked => { root.request-text-reposition(); }
         }
+        CompactActionButton {
+            x: parent.width - 58px;
+            y: root.text-entry-awaiting-position ? 34px : 11px + root.text-entry-content-height;
+            icon: @image-url("icons/check.svg");
+            tooltip: "Confirm";
+            enabled: !root.text-entry-awaiting-position;
+            base-color: #15803d;
+            hover-color: #16a34a;
+            pressed-color: #166534;
+            clicked => { root.submit-text(root.text-entry-value); }
+        }
+        CompactActionButton {
+            x: parent.width - 30px;
+            y: root.text-entry-awaiting-position ? 34px : 11px + root.text-entry-content-height;
+            icon: @image-url("icons/x.svg");
+            tooltip: "Cancel";
+            base-color: #334155;
+            hover-color: #475569;
+            pressed-color: #1e293b;
+            clicked => { root.cancel-text(); }
+        }
+
         Text {
-            x: 8px;
-            y: 40px + root.text-entry-content-height;
-            width: parent.width - 16px;
+            x: 6px;
+            y: 38px + root.text-entry-content-height;
+            width: parent.width - 12px;
             height: 14px;
             visible: root.text-entry-message != "" && !root.text-entry-awaiting-position;
             text: root.text-entry-message;
@@ -585,33 +815,6 @@ export component OverlayPrototype inherits Window {
             font-size: 9px;
             overflow: elide;
             vertical-alignment: center;
-        }
-        Rectangle {
-            x: 8px; y: parent.height - 36px; width: 72px; height: 28px;
-            visible: root.text-entry-existing;
-            background: root.text-entry-awaiting-position ? #0369a1 : #334155;
-            border-radius: 3px;
-            Text {
-                text: root.text-entry-awaiting-position ? "Cancel move" : "Move";
-                color: white; font-size: 10px; horizontal-alignment: center; vertical-alignment: center;
-            }
-            TouchArea { mouse-cursor: pointer; clicked => { root.request-text-reposition(); } }
-        }
-        Rectangle {
-            x: parent.width - 132px; y: parent.height - 36px; width: 60px; height: 28px;
-            background: #15803d; border-radius: 3px;
-            Text { text: "Confirm"; color: white; font-size: 10px; horizontal-alignment: center; vertical-alignment: center; }
-            TouchArea {
-                enabled: !root.text-entry-awaiting-position;
-                mouse-cursor: pointer;
-                clicked => { root.submit-text(root.text-entry-value); }
-            }
-        }
-        Rectangle {
-            x: parent.width - 66px; y: parent.height - 36px; width: 58px; height: 28px;
-            background: #334155; border-radius: 3px;
-            Text { text: "Cancel"; color: white; font-size: 10px; horizontal-alignment: center; vertical-alignment: center; }
-            TouchArea { mouse-cursor: pointer; clicked => { root.cancel-text(); } }
         }
     }
     Rectangle {
@@ -700,26 +903,43 @@ export component OverlayPrototype inherits Window {
         animate background { duration: 140ms; easing: ease-in-out; enabled: root.fade-animation-enabled; }
     }
 
+    // This is the single owner of overlay shortcuts. TextEdit takes focus
+    // while entering text and keeps its own native undo/redo behavior.
     escape-scope := FocusScope {
         width: 1px;
         height: 1px;
         key-pressed(event) => {
             if (root.overlay-closing) {
                 reject
-            } else if (root.text-entry-visible) {
-                if (event.text == Key.Escape) { root.cancel-text(); accept }
-                else { reject }
+            } else if (root.text-entry-visible && event.text == Key.Escape) {
+                root.cancel-text();
+                accept
+            } else if (root.text-entry-visible && text-input.has-focus) {
+                // The focused TextEdit owns its standard Ctrl+Z/Ctrl+Y editing.
+                reject
+            } else if (root.text-entry-visible
+                && !(event.modifiers.control
+                    && (event.text == "z" || event.text == "Z" || event.text == "y" || event.text == "Y"))) {
+                reject
             } else if (event.text == Key.Control) {
-                root.control-held = true;
+                if (!root.control-held) {
+                    root.control-held = true;
+                    root.control-modifier-changed(true);
+                }
                 reject
             } else if (root.annotation-mode && root.selection-width > 0px && root.selection-height > 0px
                 && event.modifiers.control
-                && (event.text == "c" || event.text == "C" || event.text == "s" || event.text == "S")) {
+                && (
+                    ((event.text == "c" || event.text == "C") && !event.modifiers.shift)
+                    || (event.text == "s" || event.text == "S")
+                    || ((event.text == "z" || event.text == "Z" || event.text == "y" || event.text == "Y")
+                        && !event.modifiers.shift)
+                )) {
                 root.overlay-shortcut-requested(
                     event.text,
                     event.modifiers.control,
                     event.modifiers.shift,
-                    root.text-entry-visible
+                    text-input.has-focus
                 );
                 accept
             } else if (event.text == Key.Escape) {
@@ -734,7 +954,10 @@ export component OverlayPrototype inherits Window {
             }
         }
         key-released(event) => {
-            if (event.text == Key.Control) { root.control-held = false; }
+            if (event.text == Key.Control && root.control-held) {
+                root.control-held = false;
+                root.control-modifier-changed(false);
+            }
             reject
         }
     }
@@ -744,19 +967,25 @@ export component SettingsPrototype inherits Window {
     title: "Carambola Settings";
     icon: @image-url("../assets/carambola.ico");
     preferred-width: 440px;
-    preferred-height: 324px;
+    preferred-height: 420px;
     min-width: 440px;
-    min-height: 324px;
+    min-height: 420px;
     background: #0b1220;
 
     in-out property <string> save-directory: "";
     in-out property <string> capture-shortcut: "Ctrl+Shift+S";
     in-out property <bool> notifications-enabled: true;
+    in-out property <bool> startup-enabled: false;
+    in property <bool> startup-supported: false;
     in-out property <bool> shortcut-recording: false;
     in-out property <string> settings-message: "";
+    in property <bool> updater-supported: false;
+    in-out property <bool> update-checking: false;
     callback choose-save-directory();
     callback shortcut-key-captured(string, bool, bool, bool, bool);
     callback notifications-toggled(bool);
+    callback startup-toggled(bool);
+    callback check-for-updates();
     callback close-settings();
 
     Rectangle {
@@ -852,13 +1081,85 @@ export component SettingsPrototype inherits Window {
         }
     }
     Text {
-        x: 40px; y: 248px; width: parent.width - 180px; height: 32px;
+        x: 40px; y: 246px; width: 290px; height: 22px;
+        visible: root.startup-supported;
+        text: "Start Carambola when Windows starts";
+        color: #e2e8f0;
+        font-size: 12px;
+        font-weight: 600;
+        vertical-alignment: center;
+    }
+    Text {
+        x: 40px; y: 268px; width: parent.width - 170px; height: 18px;
+        visible: root.startup-supported;
+        text: "Launch automatically when you sign in";
+        color: #94a3b8;
+        font-size: 10px;
+        vertical-alignment: center;
+    }
+    Rectangle {
+        x: parent.width - 102px; y: 246px; width: 62px; height: 26px;
+        visible: root.startup-supported;
+        border-radius: 13px;
+        background: root.startup-enabled ? #0e7490 : #334155;
+        accessible-role: switch;
+        accessible-label: "Start Carambola when Windows starts";
+        accessible-checkable: true;
+        accessible-checked <=> root.startup-enabled;
+        accessible-action-default => { root.startup-toggled(!root.startup-enabled); }
+        Text {
+            text: root.startup-enabled ? "On" : "Off";
+            color: #f8fafc;
+            font-size: 11px;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+        TouchArea {
+            mouse-cursor: pointer;
+            clicked => { root.startup-toggled(!root.startup-enabled); }
+        }
+    }
+    Text {
+        x: 40px; y: 292px; width: parent.width - 180px; height: 30px;
         visible: root.settings-message != "";
         text: root.settings-message;
         color: #fbbf24;
         font-size: 10px;
         vertical-alignment: center;
         overflow: elide;
+    }
+    Text {
+        x: 40px; y: 326px; width: 250px; height: 22px;
+        visible: root.updater-supported;
+        text: "Windows app updates";
+        color: #e2e8f0;
+        font-size: 12px;
+        font-weight: 600;
+        vertical-alignment: center;
+    }
+    updater-button := Rectangle {
+        x: parent.width - 142px; y: 322px; width: 102px; height: 32px;
+        visible: root.updater-supported;
+        background: root.update-checking ? #075985 : #1e293b;
+        border-color: #334155;
+        border-width: 1px;
+        border-radius: 6px;
+        accessible-role: button;
+        accessible-label: root.update-checking ? "Checking for updates" : "Check updates";
+        accessible-enabled: !root.update-checking;
+        accessible-action-default => { root.check-for-updates(); }
+        Text {
+            text: root.update-checking ? "Checking…" : "Check updates";
+            color: #e2e8f0;
+            font-size: 10px;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+        TouchArea {
+            enabled: !root.update-checking;
+            mouse-cursor: pointer;
+            clicked => { root.check-for-updates(); }
+        }
     }
     Rectangle {
         x: parent.width - 124px; y: parent.height - 60px; width: 84px; height: 30px;
@@ -886,4 +1187,87 @@ export component SettingsPrototype inherits Window {
         }
     }
 }
+export component AboutPrototype inherits Window {
+    title: "About Carambola";
+    icon: @image-url("../assets/carambola.ico");
+    preferred-width: 480px;
+    preferred-height: 500px;
+    min-width: 480px;
+    min-height: 500px;
+    background: #0b1220;
 
+    in property <string> app-version: "";
+    callback close-about();
+
+    Rectangle {
+        x: 20px; y: 18px; width: parent.width - 40px; height: parent.height - 36px;
+        background: #111c2e;
+        border-color: #26364d;
+        border-width: 1px;
+        border-radius: 10px;
+    }
+    Text {
+        x: 40px; y: 34px; width: parent.width - 80px; height: 30px;
+        text: "Carambola";
+        color: #f8fafc;
+        font-size: 22px;
+        font-weight: 700;
+    }
+    Text {
+        x: 40px; y: 70px; width: 70px; height: 20px;
+        text: "Version";
+        color: #94a3b8;
+        font-size: 11px;
+    }
+    Text {
+        x: 112px; y: 70px; width: 200px; height: 20px;
+        text: root.app-version;
+        color: #e2e8f0;
+        font-size: 11px;
+        font-weight: 600;
+    }
+    Text {
+        x: 40px; y: 102px; width: parent.width - 80px; height: 22px;
+        text: "Copyright (c) 2026 Ahmet Sayan";
+        color: #cbd5e1;
+        font-size: 12px;
+    }
+    Text {
+        x: 40px; y: 136px; width: parent.width - 80px; height: 80px;
+        text: "Carambola is source-available software distributed under the PolyForm Noncommercial License 1.0.0. Personal, educational, research and other permitted noncommercial uses are allowed under the license. Commercial use requires separate written permission from the copyright holder.";
+        color: #94a3b8;
+        font-size: 11px;
+        wrap: word-wrap;
+    }
+    Text {
+        x: 40px; y: 224px; width: parent.width - 80px; height: 18px;
+        text: "License: https://polyformproject.org/licenses/noncommercial/1.0.0";
+        color: #7dd3fc;
+        font-size: 10px;
+        overflow: elide;
+    }
+    Text {
+        x: 40px; y: 242px; width: parent.width - 80px; height: 18px;
+        text: "Third-party notices are included with the project as THIRD-PARTY-NOTICES.";
+        color: #94a3b8;
+        font-size: 10px;
+        overflow: elide;
+    }
+    Rectangle {
+        x: 40px; y: 276px; width: parent.width - 80px; height: 138px;
+        background: Palette.background;
+        border-color: #26364d;
+        border-width: 1px;
+        border-radius: 8px;
+        AboutSlint {
+            x: 8px; y: 8px; width: parent.width - 16px; height: parent.height - 16px;
+        }
+    }
+    Rectangle {
+        x: parent.width - 124px; y: parent.height - 60px; width: 84px; height: 30px;
+        background: #164e63;
+        border-radius: 6px;
+        Text { text: "Close"; color: #ecfeff; font-size: 11px; horizontal-alignment: center; vertical-alignment: center; }
+        TouchArea { mouse-cursor: pointer; clicked => { root.close-about(); } }
+    }
+}

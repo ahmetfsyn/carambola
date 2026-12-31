@@ -1,7 +1,10 @@
 use std::{env, fs, path::PathBuf};
 
 fn main() {
-    slint_build::compile("ui/overlay.slint").expect("compile transparent overlay prototype");
+    let slint_config = slint_build::CompilerConfiguration::new()
+        .with_debug_info(env::var("PROFILE").as_deref() != Ok("release"));
+    slint_build::compile_with_config("ui/overlay.slint", slint_config)
+        .expect("compile transparent overlay prototype");
 
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
         let out_dir = PathBuf::from(env::var_os("OUT_DIR").expect("Cargo sets OUT_DIR"));
@@ -14,6 +17,11 @@ fn main() {
             })
             .collect::<Vec<_>>();
         assert_eq!(parts.len(), 3, "Windows version must be major.minor.patch");
+        assert_eq!(
+            parts[2], 0,
+            "Cargo patch version must be zero; public Carambola releases use MAJOR.MINOR"
+        );
+        let public_version = format!("{}.{}", parts[0], parts[1]);
 
         let icon = PathBuf::from(
             env::var_os("CARGO_MANIFEST_DIR").expect("Cargo sets CARGO_MANIFEST_DIR"),
@@ -26,7 +34,7 @@ fn main() {
         let rc = rc_template
             .replace("@ICON_PATH@", &icon)
             .replace("@VERSION_FIELDS@", &version_fields)
-            .replace("@VERSION@", &version);
+            .replace("@PUBLIC_VERSION@", &public_version);
         assert!(
             !rc.contains('@'),
             "Windows resource template contains an unresolved placeholder"

@@ -5,10 +5,22 @@
 //! annotation was drawn, so editing never changes the source screenshot.
 
 use super::annotations::{
-    arrowhead_wings, Annotation, AnnotationGeometry, ImagePoint, StrokeColor, StrokeStyle,
-    TextAlignment, TextStyle,
+    arrowhead_wings, Annotation, AnnotationGeometry, ImageBounds, ImagePoint, StrokeColor,
+    StrokeStyle, TextAlignment, TextStyle,
 };
 use super::frame::CapturedFrame;
+
+/// Measure the rendered bounds of a text annotation in selected-image physical
+/// pixels using the same font metrics as rasterization (Windows GDI when
+/// available, falling back to the software bitmap metrics).
+pub fn measure_text_bounds(position: ImagePoint, text: &str, style: TextStyle) -> ImageBounds {
+    #[cfg(target_os = "windows")]
+    if let Some(bounds) = windows_text::measure(position, text, style) {
+        return bounds;
+    }
+
+    style.bounds_for(position, text)
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AnnotationLayer {
@@ -387,7 +399,9 @@ impl AnnotationLayer {
 
 #[cfg(target_os = "windows")]
 mod windows_text {
-    use super::{blend_over, AnnotationLayer, ImagePoint, StrokeColor, TextAlignment, TextStyle};
+    use super::{
+        blend_over, AnnotationLayer, ImageBounds, ImagePoint, StrokeColor, TextAlignment, TextStyle,
+    };
     use std::{mem::size_of, ptr};
     use windows::{
         core::PCWSTR,
@@ -403,6 +417,107 @@ mod windows_text {
             },
         },
     };
+
+    pub(super) fn measure(
+        position: ImagePoint,
+        text: &str,
+        style: TextStyle,
+    ) -> Option<ImageBounds> {
+        if !position.x.is_finite()
+            || !position.y.is_finite()
+            || !style.font_size.is_finite()
+            || style.font_size <= 0.0
+        {
+            return None;
+        }
+        unsafe {
+            let dc = CreateCompatibleDC(None);
+            if dc.is_invalid() {
+                return None;
+            }
+            let system_font = [0u16];
+            let font_height = style.font_size.round().clamp(1.0, i32::MAX as f64) as i32;
+            let font = CreateFontW(
+                -font_height,
+                0,
+                0,
+                0,
+                if style.bold {
+                    FW_BOLD.0 as i32
+                } else {
+                    FW_NORMAL.0 as i32
+                },
+                u32::from(style.italic),
+                0,
+                0,
+                DEFAULT_CHARSET,
+                OUT_TT_PRECIS,
+                CLIP_DEFAULT_PRECIS,
+                ANTIALIASED_QUALITY,
+                u32::from(DEFAULT_PITCH.0 | FF_DONTCARE.0),
+                PCWSTR(system_font.as_ptr()),
+            );
+            if font.is_invalid() {
+                let _ = DeleteDC(dc);
+                return None;
+            }
+            let previous_font = SelectObject(dc, HGDIOBJ(font.0));
+            let bounds = if previous_font.is_invalid() {
+                None
+            } else {
+                let mut metrics = TEXTMETRICW::default();
+                if !GetTextMetricsW(dc, &mut metrics).as_bool() {
+                    None
+                } else {
+                    let lines = text
+                        .split('\n')
+                        .map(|line| {
+                            line.chars()
+                                .filter(|character| *character != '\r')
+                                .collect::<String>()
+                                .encode_utf16()
+                                .collect::<Vec<_>>()
+                        })
+                        .collect::<Vec<_>>();
+                    let mut max_width = 0i32;
+                    let mut measured = true;
+                    for line in &lines {
+                        if line.is_empty() {
+                            continue;
+                        }
+                        let mut size = SIZE::default();
+                        if !GetTextExtentPoint32W(dc, line, &mut size).as_bool() {
+                            measured = false;
+                            break;
+                        }
+                        max_width = max_width.max(size.cx.max(0));
+                    }
+                    if measured {
+                        let line_height = (metrics.tmHeight + metrics.tmExternalLeading)
+                            .max(font_height)
+                            .max(1);
+                        let italic_overhang = if style.italic {
+                            style.font_size * 0.15
+                        } else {
+                            0.0
+                        };
+                        Some(ImageBounds {
+                            x: position.x,
+                            y: position.y,
+                            width: f64::from(max_width) + italic_overhang,
+                            height: f64::from(line_height) * lines.len().max(1) as f64,
+                        })
+                    } else {
+                        None
+                    }
+                }
+            };
+            let _ = SelectObject(dc, previous_font);
+            let _ = DeleteObject(HGDIOBJ(font.0));
+            let _ = DeleteDC(dc);
+            bounds
+        }
+    }
 
     pub(super) fn draw(
         layer: &mut AnnotationLayer,
@@ -1299,5 +1414,44 @@ mod tests {
         assert_eq!((output.width(), output.height()), (32, 24));
         assert_ne!(output.pixels(), source.pixels());
         assert_eq!(&output.pixels()[0..4], &[40, 80, 120, 255]);
+    }
+
+    #[test]
+    fn measures_and_renders_turkish_and_multiline_text_annotations() {
+        let style_text = TextStyle {
+            font_size: 16.0,
+            bold: false,
+            italic: false,
+            alignment: TextAlignment::Left,
+        };
+        let position = ImagePoint { x: 8.0, y: 10.0 };
+        let text = "Türkçe: çğıİöşü ÇĞİÖŞÜ\nİkinci satır";
+        let bounds = super::measure_text_bounds(position, text, style_text);
+        assert_eq!(bounds.x, position.x);
+        assert_eq!(bounds.y, position.y);
+        assert!(bounds.width > 40.0);
+        assert!(bounds.height >= 32.0);
+
+        let mut doc = AnnotationDocument::default();
+        doc.add(
+            AnnotationGeometry::Text {
+                position,
+                text: text.into(),
+                text_style: style_text,
+            },
+            style(),
+            260,
+            100,
+        )
+        .unwrap();
+        let layer = render(doc.annotations(), 260, 100).unwrap();
+        let drawn_pixels = layer
+            .pixels()
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .filter(|px| px[3] > 0)
+            .count();
+        assert!(drawn_pixels > 0);
     }
 }

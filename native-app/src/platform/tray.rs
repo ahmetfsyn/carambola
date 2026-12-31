@@ -49,6 +49,7 @@ const TRAY_ICON_ID: u32 = 1;
 const COMMAND_NEW_SCREENSHOT: u32 = 1;
 const COMMAND_SETTINGS: u32 = 2;
 const COMMAND_EXIT: u32 = 3;
+const COMMAND_ABOUT: u32 = 4;
 const TRAY_CALLBACK_MESSAGE: u32 = WM_APP + 1;
 const TRAY_STOP_MESSAGE: u32 = WM_APP + 2;
 const TRAY_UPDATE_HOTKEY_MESSAGE: u32 = WM_APP + 3;
@@ -956,6 +957,7 @@ fn show_tray_menu(window: HWND, state: &TrayState) {
     let items = [
         (COMMAND_NEW_SCREENSHOT, PCWSTR(screenshot_label.as_ptr())),
         (COMMAND_SETTINGS, w!("Settings")),
+        (COMMAND_ABOUT, w!("About Carambola")),
     ];
     for (id, label) in items {
         if let Err(error) = unsafe { AppendMenuW(menu.0, MF_STRING, id as usize, label) } {
@@ -1004,6 +1006,7 @@ fn show_tray_menu(window: HWND, state: &TrayState) {
     match selected {
         COMMAND_NEW_SCREENSHOT => state.dispatch(TrayCommand::NewScreenshot),
         COMMAND_SETTINGS => state.dispatch(TrayCommand::Settings),
+        COMMAND_ABOUT => state.dispatch(TrayCommand::About),
         COMMAND_EXIT => state.dispatch(TrayCommand::Exit),
         _ => {}
     }

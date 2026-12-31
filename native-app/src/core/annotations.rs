@@ -49,6 +49,20 @@ impl ImageBounds {
             && point.y >= self.y
             && point.y <= self.y + self.height
     }
+
+    pub fn expanded(self, padding: f64) -> Self {
+        let padding = if padding.is_finite() {
+            padding.max(0.0)
+        } else {
+            0.0
+        };
+        Self {
+            x: self.x - padding,
+            y: self.y - padding,
+            width: self.width + padding * 2.0,
+            height: self.height + padding * 2.0,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -155,6 +169,12 @@ impl Default for TextStyle {
 }
 
 impl TextStyle {
+    /// Rendered bounds using the active platform's font metrics (Windows GDI
+    /// on Windows, software bitmap metrics elsewhere).
+    pub fn measured_bounds_for(self, position: ImagePoint, text: &str) -> ImageBounds {
+        super::annotation_render::measure_text_bounds(position, text, self)
+    }
+
     /// Bounds of the software bitmap text, including its inter-line spacing.
     pub fn bounds_for(self, position: ImagePoint, text: &str) -> ImageBounds {
         if !self.font_size.is_finite() || self.font_size <= 0.0 {
@@ -238,7 +258,7 @@ impl AnnotationTool {
 pub struct AnnotationSizeLevel(u8);
 
 impl AnnotationSizeLevel {
-    pub const DEFAULT: Self = Self(3);
+    pub const DEFAULT: Self = Self(1);
 
     pub const fn from_ui(value: i32) -> Option<Self> {
         if value >= 1 && value <= 5 {
@@ -300,6 +320,173 @@ pub enum AnnotationGeometry {
         bounds: ImageBounds,
         block_size: u32,
     },
+}
+
+impl AnnotationGeometry {
+    /// Translate any annotation geometry by `(dx, dy)` in physical image
+    /// pixels while clamping the entire component inside `(0..=width, 0..=height)`.
+    /// Preserves stroke shapes, arrow vectors, and bounding dimensions.
+    pub fn translate_clamped(&self, dx: f64, dy: f64, width: u32, height: u32) -> Self {
+        let max_x = f64::from(width);
+        let max_y = f64::from(height);
+        let dx = if dx.is_finite() { dx } else { 0.0 };
+        let dy = if dy.is_finite() { dy } else { 0.0 };
+        match self {
+            Self::Pen { points } => {
+                if points.is_empty() {
+                    return Self::Pen { points: Vec::new() };
+                }
+                let mut min_px = f64::INFINITY;
+                let mut min_py = f64::INFINITY;
+                let mut max_px = f64::NEG_INFINITY;
+                let mut max_py = f64::NEG_INFINITY;
+                for point in points {
+                    min_px = min_px.min(point.x);
+                    min_py = min_py.min(point.y);
+                    max_px = max_px.max(point.x);
+                    max_py = max_py.max(point.y);
+                }
+                let clamped_dx = dx.clamp(-min_px, (max_x - max_px).max(-min_px));
+                let clamped_dy = dy.clamp(-min_py, (max_y - max_py).max(-min_py));
+                let translated = points
+                    .iter()
+                    .map(|point| ImagePoint {
+                        x: (point.x + clamped_dx).clamp(0.0, max_x),
+                        y: (point.y + clamped_dy).clamp(0.0, max_y),
+                    })
+                    .collect();
+                Self::Pen { points: translated }
+            }
+            Self::Arrow { start, end } => {
+                let min_px = start.x.min(end.x);
+                let max_px = start.x.max(end.x);
+                let min_py = start.y.min(end.y);
+                let max_py = start.y.max(end.y);
+                let clamped_dx = dx.clamp(-min_px, (max_x - max_px).max(-min_px));
+                let clamped_dy = dy.clamp(-min_py, (max_y - max_py).max(-min_py));
+                Self::Arrow {
+                    start: ImagePoint {
+                        x: (start.x + clamped_dx).clamp(0.0, max_x),
+                        y: (start.y + clamped_dy).clamp(0.0, max_y),
+                    },
+                    end: ImagePoint {
+                        x: (end.x + clamped_dx).clamp(0.0, max_x),
+                        y: (end.y + clamped_dy).clamp(0.0, max_y),
+                    },
+                }
+            }
+            Self::Rectangle { bounds } => Self::Rectangle {
+                bounds: translate_bounds_clamped(*bounds, dx, dy, max_x, max_y),
+            },
+            Self::Triangle { bounds } => Self::Triangle {
+                bounds: translate_bounds_clamped(*bounds, dx, dy, max_x, max_y),
+            },
+            Self::Ellipse { bounds } => Self::Ellipse {
+                bounds: translate_bounds_clamped(*bounds, dx, dy, max_x, max_y),
+            },
+            Self::Text {
+                position,
+                text,
+                text_style,
+            } => {
+                let rendered = text_style.measured_bounds_for(*position, text);
+                let upper_x = (max_x - rendered.width).max(0.0).min(max_x);
+                let upper_y = (max_y - rendered.height).max(0.0).min(max_y);
+                Self::Text {
+                    position: ImagePoint {
+                        x: (position.x + dx).clamp(0.0, upper_x),
+                        y: (position.y + dy).clamp(0.0, upper_y),
+                    },
+                    text: text.clone(),
+                    text_style: *text_style,
+                }
+            }
+            Self::Mosaic { bounds, block_size } => Self::Mosaic {
+                bounds: translate_bounds_clamped(*bounds, dx, dy, max_x, max_y),
+                block_size: *block_size,
+            },
+        }
+    }
+}
+
+fn translate_bounds_clamped(
+    bounds: ImageBounds,
+    dx: f64,
+    dy: f64,
+    max_x: f64,
+    max_y: f64,
+) -> ImageBounds {
+    let upper_x = (max_x - bounds.width).max(0.0);
+    let upper_y = (max_y - bounds.height).max(0.0);
+    ImageBounds {
+        x: (bounds.x + dx).clamp(0.0, upper_x),
+        y: (bounds.y + dy).clamp(0.0, upper_y),
+        width: bounds.width,
+        height: bounds.height,
+    }
+}
+
+fn point_to_segment_distance(point: ImagePoint, a: ImagePoint, b: ImagePoint) -> f64 {
+    let abx = b.x - a.x;
+    let aby = b.y - a.y;
+    let len_sq = abx * abx + aby * aby;
+    if !len_sq.is_finite() || len_sq <= f64::EPSILON {
+        return (point.x - a.x).hypot(point.y - a.y);
+    }
+    let t = (((point.x - a.x) * abx + (point.y - a.y) * aby) / len_sq).clamp(0.0, 1.0);
+    let proj_x = a.x + abx * t;
+    let proj_y = a.y + aby * t;
+    (point.x - proj_x).hypot(point.y - proj_y)
+}
+
+fn point_in_triangle(point: ImagePoint, a: ImagePoint, b: ImagePoint, c: ImagePoint) -> bool {
+    let sign = |p1: ImagePoint, p2: ImagePoint, p3: ImagePoint| {
+        (p1.x - p3.x) * (p2.y - p3.y) - (p2.x - p3.x) * (p1.y - p3.y)
+    };
+    let d1 = sign(point, a, b);
+    let d2 = sign(point, b, c);
+    let d3 = sign(point, c, a);
+    let has_neg = d1 < 0.0 || d2 < 0.0 || d3 < 0.0;
+    let has_pos = d1 > 0.0 || d2 > 0.0 || d3 > 0.0;
+    !(has_neg && has_pos)
+}
+
+fn point_in_ellipse(point: ImagePoint, bounds: ImageBounds) -> bool {
+    let rx = bounds.width / 2.0;
+    let ry = bounds.height / 2.0;
+    if rx <= 0.0 || ry <= 0.0 {
+        return false;
+    }
+    let cx = bounds.x + rx;
+    let cy = bounds.y + ry;
+    let nx = (point.x - cx) / rx;
+    let ny = (point.y - cy) / ry;
+    nx * nx + ny * ny <= 1.0
+}
+
+fn point_near_ellipse_border(point: ImagePoint, bounds: ImageBounds, tolerance: f64) -> bool {
+    let rx = bounds.width / 2.0;
+    let ry = bounds.height / 2.0;
+    if rx <= 0.0 || ry <= 0.0 {
+        return false;
+    }
+    let cx = bounds.x + rx;
+    let cy = bounds.y + ry;
+    let outer_rx = rx + tolerance;
+    let outer_ry = ry + tolerance;
+    let dx = point.x - cx;
+    let dy = point.y - cy;
+    let outer = (dx / outer_rx).powi(2) + (dy / outer_ry).powi(2);
+    if outer > 1.0 {
+        return false;
+    }
+    let inner_rx = rx - tolerance;
+    let inner_ry = ry - tolerance;
+    if inner_rx <= 0.0 || inner_ry <= 0.0 {
+        return true;
+    }
+    let inner = (dx / inner_rx).powi(2) + (dy / inner_ry).powi(2);
+    inner >= 1.0
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -379,6 +566,142 @@ impl Annotation {
             }
         }
         Ok(())
+    }
+
+    /// Pass 1 hit test: matches directly on visible strokes, filled regions,
+    /// or exact rendered text bounds so foreground components win cleanly over
+    /// background shapes.
+    pub fn hit_test_direct(&self, point: ImagePoint, stroke_tolerance: f64) -> bool {
+        if !point.x.is_finite() || !point.y.is_finite() {
+            return false;
+        }
+        let tol = if stroke_tolerance.is_finite() {
+            stroke_tolerance.max(0.0)
+        } else {
+            0.0
+        };
+        let edge_tol = (self.style.width / 2.0).max(1.0) + tol;
+        match &self.geometry {
+            AnnotationGeometry::Pen { points } => {
+                if points.is_empty() {
+                    false
+                } else if points.len() == 1 {
+                    (point.x - points[0].x).hypot(point.y - points[0].y) <= edge_tol
+                } else {
+                    points
+                        .windows(2)
+                        .any(|pair| point_to_segment_distance(point, pair[0], pair[1]) <= edge_tol)
+                }
+            }
+            AnnotationGeometry::Arrow { start, end } => {
+                if point_to_segment_distance(point, *start, *end) <= edge_tol {
+                    return true;
+                }
+                if let Some(wings) = arrowhead_wings(*start, *end, self.style.width) {
+                    return point_to_segment_distance(point, *end, wings[0]) <= edge_tol
+                        || point_to_segment_distance(point, *end, wings[1]) <= edge_tol;
+                }
+                false
+            }
+            AnnotationGeometry::Rectangle { bounds } => {
+                if !bounds.expanded(edge_tol).contains(point) {
+                    return false;
+                }
+                let tl = ImagePoint {
+                    x: bounds.x,
+                    y: bounds.y,
+                };
+                let tr = ImagePoint {
+                    x: bounds.x + bounds.width,
+                    y: bounds.y,
+                };
+                let br = ImagePoint {
+                    x: bounds.x + bounds.width,
+                    y: bounds.y + bounds.height,
+                };
+                let bl = ImagePoint {
+                    x: bounds.x,
+                    y: bounds.y + bounds.height,
+                };
+                point_to_segment_distance(point, tl, tr) <= edge_tol
+                    || point_to_segment_distance(point, tr, br) <= edge_tol
+                    || point_to_segment_distance(point, br, bl) <= edge_tol
+                    || point_to_segment_distance(point, bl, tl) <= edge_tol
+            }
+            AnnotationGeometry::Triangle { bounds } => {
+                if !bounds.expanded(edge_tol).contains(point) {
+                    return false;
+                }
+                let top = ImagePoint {
+                    x: bounds.x + bounds.width / 2.0,
+                    y: bounds.y,
+                };
+                let br = ImagePoint {
+                    x: bounds.x + bounds.width,
+                    y: bounds.y + bounds.height,
+                };
+                let bl = ImagePoint {
+                    x: bounds.x,
+                    y: bounds.y + bounds.height,
+                };
+                point_to_segment_distance(point, top, br) <= edge_tol
+                    || point_to_segment_distance(point, br, bl) <= edge_tol
+                    || point_to_segment_distance(point, bl, top) <= edge_tol
+            }
+            AnnotationGeometry::Ellipse { bounds } => {
+                point_near_ellipse_border(point, *bounds, edge_tol)
+            }
+            AnnotationGeometry::Text {
+                position,
+                text,
+                text_style,
+            } => text_style
+                .measured_bounds_for(*position, text)
+                .contains(point),
+            AnnotationGeometry::Mosaic { bounds, .. } => bounds.contains(point),
+        }
+    }
+
+    /// Pass 2 hit test: comfortable grab fallback for slightly-padded text or
+    /// hollow shape interiors when no direct foreground component matched.
+    pub fn hit_test_grab_fallback(&self, point: ImagePoint, padding: f64) -> bool {
+        if !point.x.is_finite() || !point.y.is_finite() {
+            return false;
+        }
+        let pad = if padding.is_finite() {
+            padding.max(0.0)
+        } else {
+            0.0
+        };
+        match &self.geometry {
+            AnnotationGeometry::Text {
+                position,
+                text,
+                text_style,
+            } => text_style
+                .measured_bounds_for(*position, text)
+                .expanded(pad)
+                .contains(point),
+            AnnotationGeometry::Mosaic { bounds, .. } => bounds.expanded(pad).contains(point),
+            AnnotationGeometry::Rectangle { bounds } => bounds.contains(point),
+            AnnotationGeometry::Triangle { bounds } => {
+                let top = ImagePoint {
+                    x: bounds.x + bounds.width / 2.0,
+                    y: bounds.y,
+                };
+                let br = ImagePoint {
+                    x: bounds.x + bounds.width,
+                    y: bounds.y + bounds.height,
+                };
+                let bl = ImagePoint {
+                    x: bounds.x,
+                    y: bounds.y + bounds.height,
+                };
+                point_in_triangle(point, top, br, bl)
+            }
+            AnnotationGeometry::Ellipse { bounds } => point_in_ellipse(point, *bounds),
+            AnnotationGeometry::Pen { .. } | AnnotationGeometry::Arrow { .. } => false,
+        }
     }
 }
 
@@ -564,6 +887,36 @@ impl AnnotationDocument {
         Ok(self.modify(before, after))
     }
 
+    /// Replace an existing annotation's geometry (for example after moving it)
+    /// as a single undoable document modification while keeping its identity,
+    /// painter's order, and style intact.
+    pub fn update_geometry(
+        &mut self,
+        id: u64,
+        geometry: AnnotationGeometry,
+        width: u32,
+        height: u32,
+    ) -> Result<bool, &'static str> {
+        let index = self
+            .annotations
+            .iter()
+            .position(|annotation| annotation.id == id)
+            .ok_or("annotation no longer exists")?;
+        let before = self.annotations[index].clone();
+        let after = Annotation {
+            id: before.id,
+            order: before.order,
+            geometry,
+            style: before.style,
+        };
+        after.validate(width, height)?;
+        if before == after {
+            return Ok(false);
+        }
+        let _ = index;
+        Ok(self.modify(before, after))
+    }
+
     pub fn annotation(&self, id: u64) -> Option<&Annotation> {
         self.annotations
             .iter()
@@ -695,6 +1048,14 @@ pub struct TextAnnotationDraft {
     pub color: StrokeColor,
 }
 
+#[derive(Clone, Debug, PartialEq)]
+struct MoveAnnotationDraft {
+    annotation_id: u64,
+    original: Annotation,
+    current_geometry: AnnotationGeometry,
+    anchor: ImagePoint,
+}
+
 /// Edits annotation vectors independently of the screenshot buffer.
 #[derive(Clone, Debug, PartialEq)]
 pub struct AnnotationEditor {
@@ -704,6 +1065,7 @@ pub struct AnnotationEditor {
     active_text_style: TextStyle,
     draft: Option<Draft>,
     text_draft: Option<TextAnnotationDraft>,
+    move_draft: Option<MoveAnnotationDraft>,
     size_level: AnnotationSizeLevel,
 }
 
@@ -721,6 +1083,7 @@ impl Default for AnnotationEditor {
             active_text_style,
             draft: None,
             text_draft: None,
+            move_draft: None,
             size_level,
         }
     }
@@ -739,6 +1102,14 @@ impl AnnotationEditor {
 
     pub fn is_drawing(&self) -> bool {
         self.draft.is_some()
+    }
+
+    pub fn is_moving_annotation(&self) -> bool {
+        self.move_draft.is_some()
+    }
+
+    pub fn sync_active_text_size_from_level(&mut self) {
+        self.active_text_style.font_size = self.size_level.physical_pixels(AnnotationTool::Text);
     }
 
     pub fn active_tool(&self) -> AnnotationTool {
@@ -868,6 +1239,7 @@ impl AnnotationEditor {
 
     pub fn begin_text_annotation(&mut self, position: ImagePoint) {
         self.draft = None;
+        self.move_draft = None;
         self.text_draft = Some(TextAnnotationDraft {
             annotation_id: None,
             position,
@@ -891,6 +1263,7 @@ impl AnnotationEditor {
             _ => return Err("annotation is not text"),
         };
         self.draft = None;
+        self.move_draft = None;
         self.text_draft = Some(TextAnnotationDraft {
             annotation_id: Some(id),
             position,
@@ -905,25 +1278,145 @@ impl AnnotationEditor {
         self.text_draft.as_ref()
     }
 
+    /// Hit-test committed text annotations using exact rendered bounds.
     pub fn text_annotation_at(&self, point: ImagePoint) -> Option<u64> {
+        self.text_annotation_at_with_tolerance(point, 0.0)
+    }
+
+    /// Two-pass hit-test for committed text annotations: exact visible text
+    /// bounds win first (topmost first), followed by a modest grab margin so
+    /// saved text is easy to grab without blocking overlapping annotations.
+    pub fn text_annotation_at_with_tolerance(
+        &self,
+        point: ImagePoint,
+        hit_tolerance: f64,
+    ) -> Option<u64> {
+        let exact = self
+            .document
+            .annotations()
+            .iter()
+            .rev()
+            .find_map(|annotation| {
+                matches!(&annotation.geometry, AnnotationGeometry::Text { .. })
+                    .then(|| {
+                        annotation
+                            .hit_test_direct(point, 0.0)
+                            .then_some(annotation.id)
+                    })
+                    .flatten()
+            });
+        if exact.is_some() || !hit_tolerance.is_finite() || hit_tolerance <= 0.0 {
+            return exact;
+        }
         self.document
             .annotations()
             .iter()
             .rev()
             .find_map(|annotation| {
-                let AnnotationGeometry::Text {
-                    position,
-                    text,
-                    text_style,
-                } = &annotation.geometry
-                else {
-                    return None;
-                };
-                text_style
-                    .bounds_for(*position, text)
-                    .contains(point)
+                matches!(&annotation.geometry, AnnotationGeometry::Text { .. })
+                    .then(|| {
+                        annotation
+                            .hit_test_grab_fallback(point, hit_tolerance)
+                            .then_some(annotation.id)
+                    })
+                    .flatten()
+            })
+    }
+
+    /// Two-pass hit-test across all committed annotation types (topmost first).
+    /// Direct stroke/text/mosaic hits always win over hollow shape interiors
+    /// and padded text margins so foreground elements remain easy to pick.
+    pub fn annotation_at(&self, point: ImagePoint, hit_tolerance: f64) -> Option<u64> {
+        let direct = self
+            .document
+            .annotations()
+            .iter()
+            .rev()
+            .find_map(|annotation| {
+                annotation
+                    .hit_test_direct(point, hit_tolerance)
+                    .then_some(annotation.id)
+            });
+        if direct.is_some() {
+            return direct;
+        }
+        self.document
+            .annotations()
+            .iter()
+            .rev()
+            .find_map(|annotation| {
+                annotation
+                    .hit_test_grab_fallback(point, hit_tolerance)
                     .then_some(annotation.id)
             })
+    }
+
+    /// Begin dragging an existing committed annotation from `anchor`.
+    pub fn begin_move_annotation(
+        &mut self,
+        id: u64,
+        anchor: ImagePoint,
+    ) -> Result<(), &'static str> {
+        if !anchor.x.is_finite() || !anchor.y.is_finite() {
+            return Err("move anchor coordinates must be finite");
+        }
+        let original = self
+            .document
+            .annotation(id)
+            .ok_or("annotation no longer exists")?
+            .clone();
+        self.draft = None;
+        self.move_draft = Some(MoveAnnotationDraft {
+            annotation_id: id,
+            current_geometry: original.geometry.clone(),
+            original,
+            anchor,
+        });
+        Ok(())
+    }
+
+    /// Update the live preview geometry of the currently dragged annotation.
+    /// Returns `true` when the preview geometry changed.
+    pub fn update_move_annotation(&mut self, point: ImagePoint, width: u32, height: u32) -> bool {
+        let Some(draft) = self.move_draft.as_mut() else {
+            return false;
+        };
+        if !point.x.is_finite() || !point.y.is_finite() || width == 0 || height == 0 {
+            return false;
+        }
+        let dx = point.x - draft.anchor.x;
+        let dy = point.y - draft.anchor.y;
+        let next_geometry = draft
+            .original
+            .geometry
+            .translate_clamped(dx, dy, width, height);
+        if next_geometry == draft.current_geometry {
+            return false;
+        }
+        draft.current_geometry = next_geometry;
+        true
+    }
+
+    /// Commit an active annotation move into the undoable document history.
+    /// Returns `Ok(false)` when the annotation was not moved from its start.
+    pub fn finish_move_annotation(
+        &mut self,
+        width: u32,
+        height: u32,
+    ) -> Result<bool, &'static str> {
+        let Some(draft) = self.move_draft.take() else {
+            return Ok(false);
+        };
+        if draft.current_geometry == draft.original.geometry {
+            return Ok(false);
+        }
+        self.document
+            .update_geometry(draft.annotation_id, draft.current_geometry, width, height)
+    }
+
+    /// Cancel an active annotation move, restoring its original position.
+    pub fn cancel_move_annotation(&mut self) -> bool {
+        self.move_draft.take().is_some()
     }
 
     pub fn update_text_draft(
@@ -991,12 +1484,14 @@ impl AnnotationEditor {
     pub fn undo(&mut self) -> bool {
         self.draft = None;
         self.text_draft = None;
+        self.move_draft = None;
         self.document.undo()
     }
 
     pub fn redo(&mut self) -> bool {
         self.draft = None;
         self.text_draft = None;
+        self.move_draft = None;
         self.document.redo()
     }
 
@@ -1027,6 +1522,7 @@ impl AnnotationEditor {
     pub fn clear_annotations(&mut self) -> bool {
         self.draft = None;
         self.text_draft = None;
+        self.move_draft = None;
         self.document.clear()
     }
 
@@ -1036,6 +1532,7 @@ impl AnnotationEditor {
 
     pub fn begin(&mut self, point: ImagePoint) {
         self.text_draft = None;
+        self.move_draft = None;
         self.draft = Some(Draft {
             tool: self.active_tool,
             start: point,
@@ -1115,6 +1612,14 @@ impl AnnotationEditor {
                 *existing = annotation;
             } else {
                 annotations.push(annotation);
+            }
+        }
+        if let Some(move_draft) = &self.move_draft {
+            if let Some(existing) = annotations
+                .iter_mut()
+                .find(|annotation| annotation.id == move_draft.annotation_id)
+            {
+                existing.geometry = move_draft.current_geometry.clone();
             }
         }
         annotations
@@ -1746,8 +2251,9 @@ mod tests {
         let vector_sizes = [3.0, 5.0, 8.0, 12.0, 18.0];
         let text_sizes = [16.0, 22.0, 30.0, 40.0, 56.0];
         let default_editor = AnnotationEditor::default();
-        assert_eq!(default_editor.active_size_level().as_ui(), 3);
-        assert_eq!(default_editor.active_stroke_style().width, 8.0);
+        assert_eq!(default_editor.active_size_level().as_ui(), 1);
+        assert_eq!(default_editor.active_stroke_style().width, 3.0);
+        assert_eq!(default_editor.active_size(), 3.0);
         for value in 1..=5 {
             let level = AnnotationSizeLevel::from_ui(value).unwrap();
             let index = (value - 1) as usize;
@@ -1855,5 +2361,341 @@ mod tests {
             .unwrap();
         assert!(second > first);
         assert!(!doc.can_redo());
+    }
+
+    #[test]
+    fn default_annotation_size_is_1_across_tools_and_preserves_user_selection() {
+        use super::AnnotationSizeLevel;
+
+        assert_eq!(AnnotationSizeLevel::DEFAULT.as_ui(), 1);
+        let mut editor = AnnotationEditor::default();
+        assert_eq!(editor.active_size_level().as_ui(), 1);
+        assert_eq!(editor.active_stroke_style().width, 3.0);
+
+        // Selecting Text tool starts at level 1 (16px).
+        editor.select_tool(AnnotationTool::Text);
+        assert_eq!(editor.active_size(), 16.0);
+        editor.begin_text_annotation(ImagePoint { x: 10.0, y: 10.0 });
+        assert_eq!(editor.text_draft().unwrap().text_style.font_size, 16.0);
+        editor
+            .update_text_draft(
+                "Merhaba dünya\nçğıİöşü".into(),
+                editor.text_draft().unwrap().text_style,
+                StrokeColor::RED,
+            )
+            .unwrap();
+        assert!(editor.commit_text_draft(200, 200).unwrap());
+
+        // User explicitly changes size to 4; it persists across tools and across
+        // editing an older size-1 annotation.
+        let level4 = AnnotationSizeLevel::from_ui(4).unwrap();
+        editor.set_active_size_level(level4);
+        assert_eq!(editor.active_size_level().as_ui(), 4);
+        for tool in [
+            AnnotationTool::Pen,
+            AnnotationTool::Arrow,
+            AnnotationTool::Rectangle,
+            AnnotationTool::Triangle,
+            AnnotationTool::Ellipse,
+            AnnotationTool::Mosaic,
+            AnnotationTool::Text,
+        ] {
+            editor.select_tool(tool);
+            assert_eq!(editor.active_size_level(), level4);
+        }
+
+        let existing_id = editor.document().annotations()[0].id;
+        editor.begin_text_edit(existing_id).unwrap();
+        editor.cancel_text_draft();
+        editor.sync_active_text_size_from_level();
+        assert_eq!(editor.active_size_level(), level4);
+        assert_eq!(editor.active_size(), 40.0);
+    }
+
+    #[test]
+    fn moving_saved_text_annotation_clamps_bounds_and_integrates_with_undo_redo() {
+        let mut editor = AnnotationEditor::default();
+        editor.select_tool(AnnotationTool::Text);
+        editor.begin_text_annotation(ImagePoint { x: 20.0, y: 30.0 });
+        let draft_style = editor.text_draft().unwrap().text_style;
+        editor
+            .update_text_draft(
+                "Türkçe metin\nİkinci satır".into(),
+                draft_style,
+                StrokeColor::RED,
+            )
+            .unwrap();
+        assert!(editor.commit_text_draft(300, 200).unwrap());
+        let id = editor.document().annotations()[0].id;
+        let original = editor.document().annotations()[0].clone();
+
+        // Hit-test finds saved text inside its visible bounds and within modest margin,
+        // without blocking distant points.
+        assert_eq!(
+            editor.text_annotation_at_with_tolerance(ImagePoint { x: 25.0, y: 35.0 }, 6.0),
+            Some(id)
+        );
+        assert_eq!(
+            editor.text_annotation_at_with_tolerance(ImagePoint { x: 16.0, y: 26.0 }, 6.0),
+            Some(id)
+        );
+        assert_eq!(
+            editor.text_annotation_at_with_tolerance(ImagePoint { x: 280.0, y: 180.0 }, 6.0),
+            None
+        );
+
+        // Move drag previews live, clamps inside image bounds, commits once, and supports undo/redo.
+        editor
+            .begin_move_annotation(id, ImagePoint { x: 25.0, y: 35.0 })
+            .unwrap();
+        assert!(editor.is_moving_annotation());
+        assert!(editor.update_move_annotation(ImagePoint { x: 85.0, y: 75.0 }, 300, 200));
+        let preview = editor.annotations_for_render(editor.active_stroke_style());
+        assert_eq!(preview.len(), 1);
+        assert!(matches!(
+            &preview[0].geometry,
+            AnnotationGeometry::Text { position, .. }
+                if (position.x - 80.0).abs() < 1e-6 && (position.y - 70.0).abs() < 1e-6
+        ));
+
+        // Clamp near top-left edge and then move to final target.
+        assert!(editor.update_move_annotation(
+            ImagePoint {
+                x: -500.0,
+                y: -500.0
+            },
+            300,
+            200
+        ));
+        let clamped_preview = editor.annotations_for_render(editor.active_stroke_style());
+        assert!(matches!(
+            &clamped_preview[0].geometry,
+            AnnotationGeometry::Text { position, .. } if position.x == 0.0 && position.y == 0.0
+        ));
+
+        assert!(editor.update_move_annotation(ImagePoint { x: 95.0, y: 85.0 }, 300, 200));
+        assert!(editor.finish_move_annotation(300, 200).unwrap());
+        assert!(!editor.is_moving_annotation());
+        let moved = editor.document().annotations()[0].clone();
+        assert_eq!(moved.id, original.id);
+        assert_eq!(moved.order, original.order);
+        assert_ne!(moved, original);
+
+        assert!(editor.undo());
+        assert_eq!(editor.document().annotations()[0], original);
+        assert!(editor.redo());
+        assert_eq!(editor.document().annotations()[0], moved);
+    }
+
+    #[test]
+    fn cancelling_or_noop_annotation_move_does_not_mutate_history() {
+        let mut editor = AnnotationEditor::default();
+        editor
+            .add_styled_text(
+                ImagePoint { x: 15.0, y: 20.0 },
+                "Keep me".into(),
+                TextStyle {
+                    font_size: 16.0,
+                    ..TextStyle::default()
+                },
+                StrokeColor::RED,
+                200,
+                200,
+            )
+            .unwrap();
+        let id = editor.document().annotations()[0].id;
+        let original = editor.document().annotations()[0].clone();
+
+        // Cancel mid-drag restores original without changing undo stack.
+        editor
+            .begin_move_annotation(id, ImagePoint { x: 20.0, y: 25.0 })
+            .unwrap();
+        assert!(editor.update_move_annotation(ImagePoint { x: 80.0, y: 90.0 }, 200, 200));
+        assert!(editor.cancel_move_annotation());
+        assert!(!editor.is_moving_annotation());
+        assert_eq!(editor.document().annotations()[0], original);
+
+        // Finish without moving returns Ok(false) and adds no undo step.
+        editor
+            .begin_move_annotation(id, ImagePoint { x: 20.0, y: 25.0 })
+            .unwrap();
+        assert!(!editor.finish_move_annotation(200, 200).unwrap());
+        assert_eq!(editor.document().annotations()[0], original);
+        // Single undo removes the initial add (proving no extra move entry exists).
+        assert!(editor.undo());
+        assert!(editor.document().is_empty());
+    }
+
+    #[test]
+    fn ctrl_move_supports_all_annotation_types_with_foreground_priority_and_undo() {
+        let mut editor = AnnotationEditor::default();
+        let style = editor.active_stroke_style();
+        let rect_id = editor
+            .document
+            .add(
+                AnnotationGeometry::Rectangle {
+                    bounds: ImageBounds {
+                        x: 10.0,
+                        y: 10.0,
+                        width: 140.0,
+                        height: 90.0,
+                    },
+                },
+                style,
+                300,
+                300,
+            )
+            .unwrap();
+        let text_id = editor
+            .document
+            .add(
+                AnnotationGeometry::Text {
+                    position: ImagePoint { x: 30.0, y: 30.0 },
+                    text: "Inside".into(),
+                    text_style: TextStyle {
+                        font_size: 16.0,
+                        ..TextStyle::default()
+                    },
+                },
+                style,
+                300,
+                300,
+            )
+            .unwrap();
+        let arrow_id = editor
+            .document
+            .add(
+                AnnotationGeometry::Arrow {
+                    start: ImagePoint { x: 180.0, y: 20.0 },
+                    end: ImagePoint { x: 240.0, y: 20.0 },
+                },
+                style,
+                300,
+                300,
+            )
+            .unwrap();
+        let pen_id = editor
+            .document
+            .add(
+                AnnotationGeometry::Pen {
+                    points: vec![
+                        ImagePoint { x: 180.0, y: 60.0 },
+                        ImagePoint { x: 220.0, y: 80.0 },
+                    ],
+                },
+                style,
+                300,
+                300,
+            )
+            .unwrap();
+        let triangle_id = editor
+            .document
+            .add(
+                AnnotationGeometry::Triangle {
+                    bounds: ImageBounds {
+                        x: 10.0,
+                        y: 130.0,
+                        width: 60.0,
+                        height: 50.0,
+                    },
+                },
+                style,
+                300,
+                300,
+            )
+            .unwrap();
+        let ellipse_id = editor
+            .document
+            .add(
+                AnnotationGeometry::Ellipse {
+                    bounds: ImageBounds {
+                        x: 90.0,
+                        y: 130.0,
+                        width: 60.0,
+                        height: 40.0,
+                    },
+                },
+                style,
+                300,
+                300,
+            )
+            .unwrap();
+        let mosaic_id = editor
+            .document
+            .add(
+                AnnotationGeometry::Mosaic {
+                    bounds: ImageBounds {
+                        x: 180.0,
+                        y: 130.0,
+                        width: 50.0,
+                        height: 40.0,
+                    },
+                    block_size: 12,
+                },
+                style,
+                300,
+                300,
+            )
+            .unwrap();
+
+        // Direct foreground text hit wins over surrounding rectangle interior.
+        assert_eq!(
+            editor.annotation_at(ImagePoint { x: 36.0, y: 36.0 }, 6.0),
+            Some(text_id)
+        );
+        // Rectangle border and empty interior both resolve to the rectangle.
+        assert_eq!(
+            editor.annotation_at(ImagePoint { x: 10.0, y: 50.0 }, 6.0),
+            Some(rect_id)
+        );
+        assert_eq!(
+            editor.annotation_at(ImagePoint { x: 130.0, y: 85.0 }, 6.0),
+            Some(rect_id)
+        );
+        // Arrow, Pen, Triangle, Ellipse, Mosaic all resolve accurately.
+        assert_eq!(
+            editor.annotation_at(ImagePoint { x: 210.0, y: 22.0 }, 6.0),
+            Some(arrow_id)
+        );
+        assert_eq!(
+            editor.annotation_at(ImagePoint { x: 200.0, y: 70.0 }, 6.0),
+            Some(pen_id)
+        );
+        assert_eq!(
+            editor.annotation_at(ImagePoint { x: 40.0, y: 165.0 }, 6.0),
+            Some(triangle_id)
+        );
+        assert_eq!(
+            editor.annotation_at(ImagePoint { x: 120.0, y: 150.0 }, 6.0),
+            Some(ellipse_id)
+        );
+        assert_eq!(
+            editor.annotation_at(ImagePoint { x: 200.0, y: 150.0 }, 6.0),
+            Some(mosaic_id)
+        );
+
+        // Moving each annotation preserves its dimensions/shape and supports undo/redo.
+        for id in [
+            rect_id,
+            text_id,
+            arrow_id,
+            pen_id,
+            triangle_id,
+            ellipse_id,
+            mosaic_id,
+        ] {
+            let before = editor.document().annotation(id).unwrap().clone();
+            editor
+                .begin_move_annotation(id, ImagePoint { x: 50.0, y: 50.0 })
+                .unwrap();
+            assert!(editor.update_move_annotation(ImagePoint { x: 75.0, y: 65.0 }, 300, 300));
+            assert!(editor.finish_move_annotation(300, 300).unwrap());
+            let after = editor.document().annotation(id).unwrap().clone();
+            assert_ne!(after.geometry, before.geometry);
+            assert!(editor.undo());
+            assert_eq!(editor.document().annotation(id).unwrap(), &before);
+            assert!(editor.redo());
+            assert_eq!(editor.document().annotation(id).unwrap(), &after);
+        }
     }
 }
