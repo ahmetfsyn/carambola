@@ -1,9 +1,9 @@
 # Carambola
 
-Carambola is a lightweight Windows screenshot tool. Capture a monitor, select a
-region, annotate it, then copy the result or save it as a PNG. The current
-desktop application is written in Rust and Slint and runs from the Windows
-notification area.
+Carambola is a lightweight screenshot tool for Windows and Linux. Capture a
+monitor, select a region, annotate it, then copy the result or save it as a PNG.
+The current desktop application is written in Rust and Slint and runs from the
+notification area or system tray.
 
 ## Download and run
 
@@ -11,6 +11,11 @@ Download the latest **Windows x64** release from
 [GitHub Releases](https://github.com/ahmetfsyn/carambola/releases/latest). Releases
 provide `Carambola-Setup-1.3.exe`, a portable ZIP, a standalone executable,
 `SHA256SUMS.txt`, and the project `LICENSE` and `THIRD-PARTY-NOTICES`.
+
+Linux x86_64 packages (`.deb` and AppImage) are built by the Linux CI workflow
+and attached as workflow artifacts; they are not part of the Windows release
+assets yet. See [docs/linux.md](docs/linux.md) for Linux installation,
+dependencies, compatibility, limitations, and manual verification steps.
 
 The per-user installer places Carambola under
 `%LOCALAPPDATA%\Programs\Carambola`, adds a Start Menu shortcut, and offers an
@@ -24,9 +29,11 @@ registration uses the executable's current path. The standalone download
 contains the same application. The standalone executable and installer are not
 Authenticode-signed, so Windows may show a publisher warning.
 
-The supported release target is Windows 10 or 11, x64. macOS and Linux source
-adapters are experimental and are not supported release targets. The app does
-not require WebView2.
+Supported release targets are Windows 10 or 11 x64, and Linux x86_64 on Ubuntu
+22.04 LTS or newer and Debian 12 or newer with GNOME, KDE Plasma, or XFCE on
+X11 or Wayland. macOS remains unsupported. Linux support depends on XDG Desktop
+Portal backends and desktop tray support; see [docs/linux.md](docs/linux.md) for
+the feature matrix and known limitations. The app does not require WebView2.
 
 ## Features
 
@@ -35,17 +42,23 @@ not require WebView2.
 - Annotate with a pen, arrow, rectangle, triangle, ellipse, text, and mosaic
   redaction; choose colors and stroke widths, and undo or redo edits.
 - Copy the rendered crop as an image or save it as a PNG.
-- Run OCR on a background worker using Windows' installed OCR language packs.
+- Run OCR on a background worker using Windows' installed OCR language packs,
+  or the optional Tesseract executable on Linux.
 - Configure the capture shortcut, save folder, and notification preference in
   Settings.
-- Manually check for updates from Settings in an installed copy of Carambola.
-- Show optional Windows notifications after successful image export and OCR.
+- Manually check for updates from Settings in an installed Windows copy of
+  Carambola.
+- Show optional native notifications after successful image export and OCR.
 
 ## Use Carambola
 
 1. Launch Carambola. It starts in the notification area without a main window.
+   On Linux, it uses a StatusNotifierItem tray when a watcher is available; if
+   no tray watcher exists, a control window opens instead.
 2. Press **Ctrl+Shift+S** or choose **New Screenshot** from the tray menu.
 3. Drag to select an area. Use the floating tools to annotate or redact it.
+   On Wayland, the compositor's XDG Desktop Portal screenshot dialog may ask for
+   permission or target selection before the annotation overlay opens.
 4. Choose **Copy** or **Save**, or press **Escape** to cancel.
 
 While the capture overlay is open, **Ctrl+C** copies the image, **Ctrl+S** saves
@@ -64,19 +77,32 @@ Install the desired language pack through Windows language settings if OCR
 cannot find a suitable language. Recognition uses Windows.Media.Ocr and does
 not bundle a model.
 
+On Linux, OCR runs the optional `tesseract` CLI on a background worker and
+currently requests the English model (`-l eng`). Install `tesseract-ocr` and
+`tesseract-ocr-eng`; without them OCR reports an actionable error. Linux
+notifications use the desktop D-Bus notification service.
+
 ### Settings and files
 
-Settings are stored at `%APPDATA%\Carambola\settings.json` (with a per-user
-Roaming-folder fallback if `APPDATA` is unavailable). The default save folder
-is the user's Pictures directory. Save As writes to the path you select.
+On Windows, settings are stored at `%APPDATA%\Carambola\settings.json` (with a
+per-user Roaming-folder fallback if `APPDATA` is unavailable). On Linux, they
+are stored at `$XDG_CONFIG_HOME/Carambola/settings.json`, falling back to
+`~/.config/Carambola/settings.json`. The default save folder is the user's
+Pictures directory (on Linux, `XDG_PICTURES_DIR` from `user-dirs.dirs` when
+present, otherwise `~/Pictures`). Save As writes to the path you select. Windows
+startup and update controls are hidden in Linux builds; Linux updates are
+manual.
 
 Captures and OCR are processed locally. Carambola does not upload images or
-recognized text. Copy places data on the shared system clipboard. Enabled
-notification previews are temporary local PNG files retained while Windows may
-display the toast; toast setup also creates a per-user Start Menu shortcut.
-Optional window diagnostics can record window titles, paths, bounds, and native
-handles when explicitly enabled with a diagnostics build or environment
-variable. Do not enable them when those local details should not be logged.
+recognized text. Copy places data on the shared system clipboard. On Linux,
+Wayland capture and global shortcuts go through the XDG Desktop Portal and
+respect compositor permission and cancellation responses; portal screenshot
+files are removed after being loaded into memory. Enabled Windows notification
+previews are temporary local PNG files retained while Windows may display the
+toast; toast setup also creates a per-user Start Menu shortcut. Optional window
+diagnostics can record window titles, paths, bounds, and native handles when
+explicitly enabled with a diagnostics build or environment variable. Do not
+enable them when those local details should not be logged.
 
 ## Build and validate
 
@@ -92,8 +118,28 @@ cargo build --locked --release
 .\tools\Test-ReleaseMetadata.ps1
 ```
 
-Cargo builds `target\release\carambola.exe`; distribution packages present it
-as `Carambola.exe`. Cargo stores a three-component technical version such as
+On Linux, install the build dependencies listed in
+[docs/linux.md](docs/linux.md), then run the same commands from `native-app`
+with `cargo`:
+
+```bash
+cargo fmt --all -- --check
+cargo clippy --locked --all-targets
+cargo test --locked --all-targets
+cargo build --locked --release
+packaging/linux/build-deb.sh
+packaging/linux/build-appimage.sh
+```
+
+Linux headless checks run under Xvfb with `dbus-run-session`:
+
+```bash
+bash packaging/linux/smoke-test.sh target/release/carambola
+bash packaging/linux/test-x11-shortcut.sh target/release/carambola
+```
+
+Cargo builds `target\release\carambola.exe` on Windows; distribution packages
+present it as `Carambola.exe`. Cargo stores a three-component technical version such as
 `1.3.0` because its package metadata and Windows numeric version resource need
 that form. The public Carambola version is the first two components (`1.3`),
 and the matching release tag is `v1.3`. The patch component must stay zero;
@@ -134,10 +180,13 @@ verification.
 ## Technology
 
 - Rust, Cargo, and Slint for the application and interface.
-- Winit for the Windows event loop and window integration.
+- Winit for the Windows and Linux event loop and window integration.
 - Windows APIs for display capture, clipboard access, dialogs, OCR, notifications,
   tray operations, and global shortcuts.
-- GitHub Actions for Windows checks, release packaging, and checksums.
+- Linux X11 (`x11rb`), XDG Desktop Portal (`zbus`), `arboard`, Tesseract, and
+  Slint's StatusNotifierItem tray for Linux display capture, clipboard, portals,
+  OCR, notifications, and tray integration.
+- GitHub Actions for Windows and Linux checks, release packaging, and checksums.
 - Cloudflare Workers for the independently deployed marketing website.
 
 ## Contributing
@@ -156,10 +205,31 @@ licenses.
 
 ## Limitations
 
-Only Windows x64 is a supported release target. There is no Authenticode code
-signature, and no other platform release is provided. Display layouts, OCR language
-availability, and notification behavior depend on the Windows environment.
-Some display and tray lifecycle cases still require manual verification.
+Windows x64 and Linux x86_64 (Ubuntu 22.04+ and Debian 12+) are the supported
+release targets. ARM64, macOS, and other Linux distributions are not supported.
+Windows builds have no Authenticode code signature. Windows display layouts, OCR
+language availability, and notification behavior depend on the Windows
+environment. Some display and tray lifecycle cases still require manual
+verification.
+
+Linux-specific limitations:
+
+- Wayland capture and global shortcuts depend on XDG Desktop Portal backends
+  and compositor permission prompts. `GlobalShortcuts` is not available on
+  every desktop release; without it, use the tray/control window or an X11
+  session.
+- Wayland capture uses the interactive `Screenshot` portal; the compositor
+  chooses the captured target and multi-monitor overlay placement may be
+  restricted by the compositor. PipeWire/ScreenCast capture is not implemented.
+- GNOME requires the AppIndicator and KStatusNotifierItem Support extension for
+  a tray icon; otherwise Carambola opens its control window.
+- GNOME Wayland clipboard support requires XWayland (or a compositor providing
+  wlr data-control); pure Wayland sessions without either cannot copy.
+- Linux OCR requires the optional Tesseract CLI and currently uses only the
+  English model.
+- There is no Linux automatic updater; update packages manually.
+- Real GNOME, KDE Plasma, and XFCE desktop sessions still require the manual
+  verification described in [docs/linux.md](docs/linux.md).
 
 ## License
 

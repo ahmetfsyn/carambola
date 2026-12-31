@@ -1,3 +1,5 @@
+#[cfg(target_os = "linux")]
+pub mod linux;
 #[cfg(target_os = "macos")]
 pub mod macos;
 #[cfg(target_os = "windows")]
@@ -32,6 +34,9 @@ pub fn initialize() -> Result<(), String> {
     #[cfg(target_os = "macos")]
     macos::initialize()?;
 
+    #[cfg(target_os = "linux")]
+    linux::initialize()?;
+
     Ok(())
 }
 
@@ -42,6 +47,9 @@ pub fn capture_display(
 ) -> Result<crate::core::frame::CapturedFrame, String> {
     #[cfg(target_os = "windows")]
     return windows::capture_display(requested_id);
+
+    #[cfg(target_os = "linux")]
+    return linux::capture_display(requested_id);
 
     #[cfg(target_os = "macos")]
     {
@@ -67,18 +75,8 @@ pub fn show_notification(message: &str, owner_hwnd: isize) -> Result<(), String>
 
     #[cfg(target_os = "linux")]
     {
-        use std::process::Command;
-        let status = Command::new("notify-send")
-            .arg("--app-name=Carambola")
-            .arg("Carambola")
-            .arg(message)
-            .status()
-            .map_err(|error| format!("Could not start notify-send: {error}"))?;
-        if status.success() {
-            Ok(())
-        } else {
-            Err(format!("notify-send exited with status {status}"))
-        }
+        let _ = owner_hwnd;
+        linux::show_notification(message)
     }
 
     #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
@@ -112,7 +110,10 @@ pub fn display_at_cursor_id() -> Result<Option<String>, String> {
     #[cfg(target_os = "windows")]
     return windows::display_at_cursor().map(|display| Some(display.id));
 
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(target_os = "linux")]
+    return linux::display_at_cursor_id();
+
+    #[cfg(not(any(target_os = "windows", target_os = "linux")))]
     Ok(None)
 }
 
@@ -121,13 +122,38 @@ pub fn enumerate_displays() -> Result<Vec<crate::core::display::DisplayMetadata>
     #[cfg(target_os = "windows")]
     return windows::enumerate_displays();
 
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(target_os = "linux")]
+    return linux::enumerate_displays();
+
+    #[cfg(not(any(target_os = "windows", target_os = "linux")))]
     Ok(Vec::new())
+}
+
+/// Reveal a newly shown window once its first frame is ready. Win32 needs a
+/// deferred DWM-composited reveal; Linux window managers show normal windows
+/// directly after request_redraw().
+pub fn reveal_window_if_ready(window: &slint::Window) -> Result<bool, String> {
+    #[cfg(target_os = "windows")]
+    return windows::reveal_window_if_ready(window);
+
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = window;
+        Ok(true)
+    }
+}
+
+pub fn shutdown() {
+    #[cfg(target_os = "linux")]
+    linux::shutdown();
 }
 
 pub fn prepare_capture() -> Result<(), String> {
     #[cfg(target_os = "windows")]
     return windows::prepare_capture();
+
+    #[cfg(target_os = "linux")]
+    return linux::prepare_capture();
 
     #[allow(unreachable_code)]
     Ok(())
@@ -136,6 +162,9 @@ pub fn prepare_capture() -> Result<(), String> {
 pub fn activate_overlay() -> Result<(), String> {
     #[cfg(target_os = "windows")]
     return windows::activate_overlay();
+
+    #[cfg(target_os = "linux")]
+    return linux::activate_overlay();
 
     #[allow(unreachable_code)]
     Ok(())
@@ -182,7 +211,13 @@ pub fn copy_image_to_clipboard(
     #[cfg(target_os = "windows")]
     return windows::copy_image_to_clipboard(frame, owner_hwnd);
 
-    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[cfg(target_os = "linux")]
+    {
+        let _ = owner_hwnd;
+        return linux::copy_image_to_clipboard(frame);
+    }
+
+    #[cfg(target_os = "macos")]
     {
         use std::borrow::Cow;
         let _ = owner_hwnd;
@@ -202,7 +237,13 @@ pub fn copy_text_to_clipboard(text: &str, owner_hwnd: isize) -> Result<(), Strin
     #[cfg(target_os = "windows")]
     return windows::copy_text_to_clipboard(text, owner_hwnd);
 
-    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[cfg(target_os = "linux")]
+    {
+        let _ = owner_hwnd;
+        return linux::copy_text_to_clipboard(text);
+    }
+
+    #[cfg(target_os = "macos")]
     {
         let _ = owner_hwnd;
         let mut clipboard = arboard::Clipboard::new()

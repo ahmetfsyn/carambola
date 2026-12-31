@@ -1,0 +1,148 @@
+name: Carambola Linux checks
+
+on:
+  push:
+    branches:
+      - "**"
+    paths:
+      - "native-app/**"
+      - ".github/workflows/linux-native-tests.yml"
+  pull_request:
+    paths:
+      - "native-app/**"
+      - ".github/workflows/linux-native-tests.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: carambola-linux-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  linux-x64:
+    runs-on: ubuntu-22.04
+    defaults:
+      run:
+        working-directory: native-app
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Linux build, runtime, and test dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            binutils \
+            build-essential \
+            dbus-x11 \
+            desktop-file-utils \
+            dpkg-dev \
+            fakeroot \
+            file \
+            libdbus-1-dev \
+            libegl1-mesa-dev \
+            libegl-mesa0 \
+            libfontconfig1-dev \
+            libfreetype6-dev \
+            libfuse2 \
+            libgl1-mesa-dev \
+            libgl1-mesa-dri \
+            libwayland-dev \
+            libx11-dev \
+            libx11-xcb-dev \
+            libxcb-render0-dev \
+            libxcb-shape0-dev \
+            libxcb-xfixes0-dev \
+            libxcb1-dev \
+            libxcursor-dev \
+            libxi-dev \
+            libxkbcommon-dev \
+            libxkbcommon-x11-dev \
+            libxrandr-dev \
+            pkg-config \
+            tesseract-ocr \
+            tesseract-ocr-eng \
+            xauth \
+            xdotool \
+            xvfb
+
+      - name: Install stable Rust with rustfmt and Clippy
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: native-app -> target
+
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+
+      - name: Run Linux tests under Xvfb
+        run: xvfb-run -a -s '-screen 0 1280x800x24' dbus-run-session -- cargo test --locked
+
+      - name: Run Clippy
+        run: cargo clippy --locked --all-targets
+
+      - name: Build optimized Linux binary
+        run: cargo build --locked --release
+
+      - name: Build Debian package and AppImage
+        run: |
+          chmod +x packaging/linux/*.sh
+          packaging/linux/build-deb.sh
+          packaging/linux/build-appimage.sh
+          ls -lh ../dist
+
+      - name: Validate desktop entry and package metadata
+        run: |
+          desktop-file-validate packaging/linux/io.carambola.Carambola.desktop
+          dpkg-deb --info ../dist/carambola_*_amd64.deb
+          dpkg-deb --contents ../dist/carambola_*_amd64.deb
+          test -x packaging/linux/smoke-test.sh
+          test -x packaging/linux/test-x11-shortcut.sh
+
+      - name: Validate Debian package install, runtime, and removal
+        working-directory: .
+        run: |
+          sudo apt-get install -y "$PWD"/dist/carambola_*_amd64.deb
+          carambola --version
+          bash native-app/packaging/linux/smoke-test.sh /usr/bin/carambola
+          bash native-app/packaging/linux/test-x11-shortcut.sh /usr/bin/carambola
+          sudo apt-get remove -y carambola
+          test ! -e /usr/bin/carambola
+
+      - name: Validate AppImage headless runtime
+        working-directory: .
+        run: |
+          APPIMAGE=$(ls dist/Carambola-*-x86_64.AppImage)
+          APPIMAGE_EXTRACT_AND_RUN=1 "$APPIMAGE" --version
+          bash native-app/packaging/linux/smoke-test.sh "$APPIMAGE"
+
+      - name: Validate Debian 12 package compatibility
+        working-directory: .
+        run: |
+          docker run --rm -v "$PWD/dist:/pkg:ro" debian:12 bash -lc '
+            set -e
+            apt-get update -qq
+            DEBIAN_FRONTEND=noninteractive apt-get install -y -qq /pkg/carambola_*_amd64.deb
+            carambola --version
+          '
+
+      - name: Create checksum manifest and upload artifacts
+        working-directory: .
+        run: |
+          cd dist
+          sha256sum carambola_*_amd64.deb Carambola-*-x86_64.AppImage > SHA256SUMS-linux.txt
+          cat SHA256SUMS-linux.txt
+
+      - name: Upload Linux build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: carambola-linux-x64
+          path: |
+            dist/carambola_*_amd64.deb
+            dist/Carambola-*-x86_64.AppImage
+            dist/SHA256SUMS-linux.txt
+          if-no-files-found: error

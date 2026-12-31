@@ -1,0 +1,15 @@
+Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/
+Upstream-Name: Carambola
+Upstream-Contact: Ahmet Furkan Sayan <21010310065@ogrenci.bartin.edu.tr>
+Source: https://github.com/ahmetfsyn/carambola
+
+Files: *
+Copyright: 2026 Ahmet Furkan Sayan
+License: PolyForm-Noncommercial-1.0.0
+ Carambola is source-available software distributed under the PolyForm
+ Noncommercial License 1.0.0. Personal, educational, research and other
+ permitted noncommercial uses are allowed under the license. Commercial use
+ requires separate written permission from the copyright holder.
+ .
+ The full license text is available at:
+ https://polyformproject.org/licenses/noncommercial/1.0.0

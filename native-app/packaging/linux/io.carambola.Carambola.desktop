@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Carambola
+GenericName=Screenshot and Annotation Tool
+Comment=Capture, annotate, copy, and save screenshots
+Exec=carambola
+Icon=io.carambola.Carambola
+Terminal=false
+Categories=Graphics;
+StartupNotify=false
+StartupWMClass=io.carambola.Carambola

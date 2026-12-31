@@ -71,9 +71,11 @@ pub fn settings_file_path() -> Option<PathBuf> {
 
     #[cfg(target_os = "linux")]
     let root = std::env::var_os("XDG_CONFIG_HOME")
+        .filter(|value| !value.is_empty())
         .map(PathBuf::from)
         .or_else(|| {
             std::env::var_os("HOME")
+                .filter(|value| !value.is_empty())
                 .map(PathBuf::from)
                 .map(|path| path.join(".config"))
         });
@@ -86,12 +88,76 @@ pub fn settings_file_path() -> Option<PathBuf> {
 
 pub fn default_save_directory() -> Option<PathBuf> {
     #[cfg(target_os = "windows")]
-    let home = std::env::var_os("USERPROFILE").map(PathBuf::from);
+    {
+        std::env::var_os("USERPROFILE")
+            .map(PathBuf::from)
+            .map(|path| path.join("Pictures"))
+    }
 
-    #[cfg(not(target_os = "windows"))]
-    let home = std::env::var_os("HOME").map(PathBuf::from);
+    #[cfg(target_os = "linux")]
+    {
+        let home = std::env::var_os("HOME")
+            .filter(|value| !value.is_empty())
+            .map(PathBuf::from);
+        let config_root = std::env::var_os("XDG_CONFIG_HOME")
+            .filter(|value| !value.is_empty())
+            .map(PathBuf::from)
+            .or_else(|| home.as_ref().map(|home| home.join(".config")));
+        if let Some(config_root) = config_root {
+            if let Ok(contents) = fs::read_to_string(config_root.join("user-dirs.dirs")) {
+                if let Some(directory) = parse_xdg_pictures_directory(&contents, home.as_deref()) {
+                    return Some(directory);
+                }
+            }
+        }
+        home.map(|path| path.join("Pictures"))
+    }
 
-    home.map(|path| path.join("Pictures"))
+    #[cfg(target_os = "macos")]
+    {
+        std::env::var_os("HOME")
+            .map(PathBuf::from)
+            .map(|path| path.join("Pictures"))
+    }
+
+    #[cfg(not(any(target_os = "windows", target_os = "linux", target_os = "macos")))]
+    {
+        None
+    }
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn parse_xdg_pictures_directory(contents: &str, home: Option<&Path>) -> Option<PathBuf> {
+    for line in contents.lines() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let Some((key, raw_value)) = line.split_once('=') else {
+            continue;
+        };
+        if key.trim() != "XDG_PICTURES_DIR" {
+            continue;
+        }
+        let value = raw_value.trim();
+        let value = value
+            .strip_prefix('"')
+            .and_then(|value| value.strip_suffix('"'))
+            .unwrap_or(value);
+        if let Some(relative) = value.strip_prefix("$HOME") {
+            let relative = relative.trim_start_matches('/');
+            let base = home?;
+            return Some(if relative.is_empty() {
+                base.to_path_buf()
+            } else {
+                base.join(relative)
+            });
+        }
+        if value.starts_with('/') {
+            return Some(PathBuf::from(value));
+        }
+    }
+    None
 }
 
 pub fn validate_save_directory(path: &Path) -> Result<(), String> {
@@ -179,14 +245,14 @@ pub fn change_shortcut(
 #[cfg(test)]
 mod tests {
     use super::{
-        change_shortcut, change_startup_preference, validate_save_directory, AppSettings,
-        ShortcutRegistrar, StartupRegistrar,
+        change_shortcut, change_startup_preference, parse_xdg_pictures_directory,
+        validate_save_directory, AppSettings, ShortcutRegistrar, StartupRegistrar,
     };
     use crate::core::hotkey::HotkeyConfig;
     use std::{
         cell::RefCell,
         fs,
-        path::PathBuf,
+        path::{Path, PathBuf},
         sync::atomic::{AtomicU64, Ordering},
     };
 
@@ -467,5 +533,33 @@ mod tests {
         assert!(!settings.launch_on_startup);
         assert!(!registrar.enabled);
         assert_eq!(registrar.calls, vec![true, false]);
+    }
+
+    #[test]
+    fn parses_xdg_user_dirs_pictures_directory_entries() {
+        let home = Path::new("/home/carambola");
+        assert_eq!(
+            parse_xdg_pictures_directory(
+                "# XDG user dirs\nXDG_DESKTOP_DIR=\"$HOME/Desktop\"\nXDG_PICTURES_DIR=\"$HOME/Pictures\"\n",
+                Some(home),
+            ),
+            Some(PathBuf::from("/home/carambola/Pictures"))
+        );
+        assert_eq!(
+            parse_xdg_pictures_directory("XDG_PICTURES_DIR=\"$HOME\"\n", Some(home)),
+            Some(PathBuf::from("/home/carambola"))
+        );
+        assert_eq!(
+            parse_xdg_pictures_directory("XDG_PICTURES_DIR=\"/mnt/shared photos\"\n", None),
+            Some(PathBuf::from("/mnt/shared photos"))
+        );
+        assert_eq!(
+            parse_xdg_pictures_directory("XDG_PICTURES_DIR=\"$HOME/Pictures\"\n", None),
+            None
+        );
+        assert_eq!(
+            parse_xdg_pictures_directory("XDG_DOWNLOAD_DIR=\"$HOME/Downloads\"\n", Some(home)),
+            None
+        );
     }
 }

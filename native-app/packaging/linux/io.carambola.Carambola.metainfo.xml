@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.carambola.Carambola</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>LicenseRef-proprietary</project_license>
+  <name>Carambola</name>
+  <summary>Screenshot and annotation tool</summary>
+  <description>
+    <p>
+      Carambola is a desktop screenshot and annotation application. Capture a
+      display, select a region, then annotate it with pen, arrows, shapes, text,
+      and mosaic tools before copying or saving the result as PNG.
+    </p>
+    <p>
+      X11 sessions use direct X11 capture and XGrabKey global shortcuts. Wayland
+      sessions use the XDG Desktop Portal Screenshot and GlobalShortcuts
+      interfaces.
+    </p>
+  </description>
+  <launchable type="desktop-id">io.carambola.Carambola.desktop</launchable>
+  <provides>
+    <binary>carambola</binary>
+  </provides>
+  <url type="homepage">https://github.com/ahmetfsyn/carambola</url>
+  <url type="bugtracker">https://github.com/ahmetfsyn/carambola/issues</url>
+  <categories>
+    <category>Graphics</category>
+    <category>Utility</category>
+  </categories>
+  <releases>
+    <release version="1.3.0" date="2026-12-31">
+      <description>
+        <p>Initial Linux x86_64 support alongside Windows.</p>
+      </description>
+    </release>
+  </releases>
+  <content_rating type="oars-1.1"/>
+</component>

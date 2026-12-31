@@ -1271,3 +1271,147 @@ export component AboutPrototype inherits Window {
         TouchArea { mouse-cursor: pointer; clicked => { root.close-about(); } }
     }
 }
+
+export component ControlPrototype inherits Window {
+    title: "Carambola";
+    icon: @image-url("../assets/carambola.png");
+    preferred-width: 460px;
+    preferred-height: 320px;
+    min-width: 460px;
+    min-height: 320px;
+    background: #0b1220;
+
+    in-out property <string> capture-shortcut: "Ctrl+Shift+S";
+    in-out property <string> shortcut-warning: "";
+    in property <bool> tray-available: false;
+
+    callback new-screenshot();
+    callback open-settings();
+    callback open-about();
+    callback quit-app();
+
+    Rectangle {
+        x: 20px; y: 18px; width: parent.width - 40px; height: parent.height - 36px;
+        background: #111c2e;
+        border-color: #26364d;
+        border-width: 1px;
+        border-radius: 10px;
+    }
+    Text {
+        x: 40px; y: 30px; width: parent.width - 80px; height: 30px;
+        text: "Carambola";
+        color: #f8fafc;
+        font-size: 22px;
+        font-weight: 700;
+    }
+    Text {
+        x: 40px; y: 64px; width: parent.width - 80px; height: 20px;
+        text: root.tray-available
+            ? "Carambola is running in the system tray."
+            : "A system tray is unavailable; keep this window open or use the shortcut.";
+        color: #94a3b8;
+        font-size: 11px;
+        overflow: elide;
+    }
+    Text {
+        x: 40px; y: 92px; width: parent.width - 80px; height: 20px;
+        text: "Capture shortcut: " + root.capture-shortcut;
+        color: #cbd5e1;
+        font-size: 12px;
+        overflow: elide;
+    }
+    Rectangle {
+        x: 40px; y: 126px; width: parent.width - 80px; height: 44px;
+        background: area-new.pressed ? #0e7490 : area-new.has-hover ? #0891b2 : #0e7490;
+        border-radius: 8px;
+        accessible-role: button;
+        accessible-label: "New Screenshot";
+        accessible-action-default => { root.new-screenshot(); }
+        Text { text: "New Screenshot"; color: #ecfeff; font-size: 14px; font-weight: 600; horizontal-alignment: center; vertical-alignment: center; }
+        area-new := TouchArea { mouse-cursor: pointer; clicked => { root.new-screenshot(); } }
+    }
+    Rectangle {
+        x: 40px; y: 184px; width: 184px; height: 36px;
+        background: area-settings.pressed ? #1e293b : area-settings.has-hover ? #334155 : #1e293b;
+        border-color: #334155;
+        border-width: 1px;
+        border-radius: 6px;
+        accessible-role: button;
+        accessible-label: "Settings";
+        accessible-action-default => { root.open-settings(); }
+        Text { text: "Settings"; color: #e2e8f0; font-size: 12px; horizontal-alignment: center; vertical-alignment: center; }
+        area-settings := TouchArea { mouse-cursor: pointer; clicked => { root.open-settings(); } }
+    }
+    Rectangle {
+        x: 236px; y: 184px; width: 184px; height: 36px;
+        background: area-about.pressed ? #1e293b : area-about.has-hover ? #334155 : #1e293b;
+        border-color: #334155;
+        border-width: 1px;
+        border-radius: 6px;
+        accessible-role: button;
+        accessible-label: "About";
+        accessible-action-default => { root.open-about(); }
+        Text { text: "About"; color: #e2e8f0; font-size: 12px; horizontal-alignment: center; vertical-alignment: center; }
+        area-about := TouchArea { mouse-cursor: pointer; clicked => { root.open-about(); } }
+    }
+    Rectangle {
+        x: 40px; y: 234px; width: 184px; height: 36px;
+        background: area-quit.pressed ? #1e293b : area-quit.has-hover ? #334155 : #1e293b;
+        border-color: #334155;
+        border-width: 1px;
+        border-radius: 6px;
+        accessible-role: button;
+        accessible-label: "Quit Carambola";
+        accessible-action-default => { root.quit-app(); }
+        Text { text: "Quit"; color: #e2e8f0; font-size: 12px; horizontal-alignment: center; vertical-alignment: center; }
+        area-quit := TouchArea { mouse-cursor: pointer; clicked => { root.quit-app(); } }
+    }
+    Text {
+        x: 40px; y: 280px; width: parent.width - 80px; height: 20px;
+        visible: root.shortcut-warning != "";
+        text: root.shortcut-warning;
+        color: #fbbf24;
+        font-size: 10px;
+        overflow: elide;
+    }
+}
+
+export component TrayPrototype inherits SystemTrayIcon {
+    icon: @image-url("../assets/carambola.png");
+    tooltip: "Carambola";
+    title: "Carambola";
+    visible: true;
+
+    callback new-screenshot();
+    callback open-control();
+    callback open-settings();
+    callback open-about();
+    callback quit-app();
+
+    clicked => { root.open-control(); }
+
+    Menu {
+        MenuItem {
+            title: "New Screenshot";
+            activated => { root.new-screenshot(); }
+        }
+        MenuItem {
+            title: "Open Carambola";
+            activated => { root.open-control(); }
+        }
+        MenuSeparator { }
+        MenuItem {
+            title: "Settings";
+            activated => { root.open-settings(); }
+        }
+        MenuItem {
+            title: "About";
+            activated => { root.open-about(); }
+        }
+        MenuSeparator { }
+        MenuItem {
+            title: "Quit";
+            activated => { root.quit-app(); }
+        }
+    }
+}
