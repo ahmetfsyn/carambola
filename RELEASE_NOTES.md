@@ -1,15 +1,25 @@
-# Carambola 1.2
+# Carambola 1.3
 
-Carambola 1.2 is a production release of the unified Rust and Slint desktop
+Carambola 1.3 is a production release of the unified Rust and Slint desktop
 application for Windows 10/11 x64.
 
 ## What's new
 
-- The text annotation editor now keeps a visible input area, so new and existing
-  text annotations accept keyboard input when the editor opens.
-- Installed copies can check for compatible stable updates from Settings.
-  Downloads use HTTPS, verify the published SHA-256 checksum, and require
-  confirmation before opening the normal per-user installer.
+- Improved annotation interaction: middle-mouse selection panning, `Ctrl+Left`
+  annotation dragging, live transparent movement, and a compact text editor
+  with Windows GDI text measurement for multiline and Turkish text.
+- Fixed and expanded `Ctrl+Z` / `Ctrl+Y` undo and redo across annotation
+  additions, moves, edits, and deletions, including toolbar history controls.
+- Restored Copy and Save desktop notifications with corrected notification
+  identity, cleaner preview cleanup, and privacy-safe diagnostics.
+- Fixed a startup background transition in the About Carambola and Settings
+  windows by revealing opaque windows only after their first rendered frame.
+- Added the About Carambola dialog with the official `AboutSlint` widget.
+- Added the PolyForm Noncommercial License 1.0.0, `LICENSE`,
+  `THIRD-PARTY-NOTICES`, contribution terms, and Slint Royalty-Free 2.0
+  attribution in the application and on the website.
+- Updated the installer and portable archive to include `LICENSE` and
+  `THIRD-PARTY-NOTICES`.
 
 ## Included
 
@@ -19,19 +29,21 @@ application for Windows 10/11 x64.
   `Ctrl+Left` annotation moving, compact text editing, and `Ctrl+Z` / `Ctrl+Y`
   undo and redo for annotation edits.
 - Clipboard copy, PNG save, background Windows OCR, tray controls, About
-  dialog with Slint Royalty-Free 2.0 attribution, and a configurable global
+  Carambola with Slint Royalty-Free 2.0 attribution, and a configurable global
   capture shortcut.
-- Per-user `Carambola-Setup-1.2.exe` installer with Apps & Features
+- Per-user `Carambola-Setup-1.3.exe` installer with Apps & Features
   registration, Start Menu shortcuts, an optional desktop shortcut, `LICENSE`,
   and `THIRD-PARTY-NOTICES`.
-- Standalone `Carambola.exe` and `Carambola-1.2-Windows-x64.zip` containing
+- Standalone `Carambola.exe` and `Carambola-1.3-Windows-x64.zip` containing
   `Carambola.exe`, `README.txt`, `LICENSE`, and `THIRD-PARTY-NOTICES`.
+- Installed copies can check for compatible stable updates from Settings.
+  Downloads use HTTPS, verify the published SHA-256 checksum, and require
+  confirmation before opening the normal per-user installer. Debug and portable
+  builds hide the update control because they cannot use the installer handoff.
 - Upgrades and uninstall retain settings and diagnostics under
   `%APPDATA%\Carambola`; close the app before upgrading or uninstalling.
 - Windows file and product metadata use the name Carambola and public version
-  `1.2`.
-- PolyForm Noncommercial License 1.0.0, third-party notices, and Slint
-  Royalty-Free 2.0 attribution.
+  `1.3`.
 
 ## Requirements and limitations
 
@@ -42,4 +54,6 @@ application for Windows 10/11 x64.
 - macOS and Linux are not supported release targets.
 - Carambola is source-available under the PolyForm Noncommercial License 1.0.0.
   See `LICENSE` and `THIRD-PARTY-NOTICES` in the release archive.
-- Interactive physical Windows regression checks have not been completed.
+- Automated checks cover build, packaging, installer registration, update
+  gating, and window rendering; some interactive Windows behaviors still require
+  manual verification.
